@@ -1,23 +1,26 @@
 # 🚀 DistroLift
 
-> 面向 Debian 与 Ubuntu LTS 的智能逐级升级工具，支持 VPS / NAT VPS 环境优化、保守预检、失败诊断与逐级升级策略
+> 面向 Debian、Ubuntu LTS、Alpine Linux 与 Rocky/AlmaLinux 的多发行版 VPS 智能逐级升级工具，支持模块化构建单文件分发、预下载解耦、原生 Deb822、仪表盘预检与保守安全边界
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/everett7623/DistroLift/actions/workflows/ci.yml/badge.svg)](https://github.com/everett7623/DistroLift/actions/workflows/ci.yml)
 [![Debian](https://img.shields.io/badge/Debian-11--13-red.svg)](https://www.debian.org/)
 [![Ubuntu](https://img.shields.io/badge/Ubuntu-LTS-orange.svg)](https://ubuntu.com/)
+[![Alpine](https://img.shields.io/badge/Alpine-3.19--3.23-0D597F.svg)](https://alpinelinux.org/)
+[![EL](https://img.shields.io/badge/Rocky%2FAlma-8--10-10B981.svg)](https://rockylinux.org/)
 [![Bash](https://img.shields.io/badge/Language-Bash-green.svg)](https://www.gnu.org/software/bash/)
-[![Version](https://img.shields.io/badge/Version-3.8.5-brightgreen.svg)](https://github.com/everett7623/DistroLift/releases)
+[![Version](https://img.shields.io/badge/Version-4.0.0-brightgreen.svg)](https://github.com/everett7623/DistroLift/releases)
 
-**DistroLift** 是面向 Debian 与 Ubuntu LTS 的自动化升级脚本，支持从旧版本安全逐级升级到最新受支持版本。针对 VPS / NAT VPS 环境深度优化，失败时会停止流程、保留日志并给出修复方向。
+**DistroLift** 是面向 Debian、Ubuntu LTS、Alpine Linux 与 Rocky / AlmaLinux 的多发行版自动化升级脚本，支持从旧版本安全逐级升级到最新受支持版本。针对 VPS / NAT VPS 与容器环境深度优化，失败时会停止流程、保留日志并给出修复方向。
 
 > ⚠️ 默认执行升级时，第一屏会先在 SSH 中显示 DistroLift 脚本信息、用途、项目提示和风险清单，并要求输入 `YES` 确认。确认后才开始系统检查，稳定版升级会尽量自动完成，减少后续交互。请先创建整机快照、单独备份业务数据，并准备云厂商控制台、VNC 或串口控制台。
 
 ## ✨ 功能特性
 
-- 🔄 **逐级安全升级** — 主脚本支持 Debian 11 → 12 → 13 与 Ubuntu LTS 相邻升级，避免跨版本风险
-- 🛡️ **智能版本管控** — 默认阻止意外升级到不稳定版本，`--stable-only` 模式保障生产安全
-- 🌍 **国内镜像支持** — 一键切换阿里云 / 清华 / 中科大镜像源，国内 VPS 推荐使用
+- 🔄 **多系统逐级升级** — 主脚本支持 Debian 11–13、Ubuntu LTS 20.04–26.04、Alpine 3.19–3.23 与 Rocky / AlmaLinux 8–10（ELevate / Leapp），严格相邻升级不跨代
+- 🧩 **预下载解耦与原生 Deb822** — APT 升级先 `--download-only` 预下载再安装，断网零半升级；Debian 13+ / Ubuntu 24.04+ 支持原生 Deb822 `.sources`（`Signed-By`）
+- 🌍 **智能镜像测速** — 支持阿里云 / 清华 / 中科大 / `--mirror auto` 自动测速选优与 `--ipv4` / `--ipv6` 强制协议栈
+- 🎛️ **现代终端体验** — 自适应宽度左引导线 UI、仪表盘检查、阶段计时、升级总结卡片、交互式 `--menu`、`--dry-run` 模拟与脱敏诊断报告 `--report`
 - 📡 **安全自更新** — 固定版本标签并比对 GitHub / jsDelivr 内容，备份成功后才原子替换
 - 🔧 **APT 源安全处理** — 同时识别 `.list` 与 Deb822 `.sources`，升级前备份并暂时禁用附加源
 - 🔒 **APT 锁安全等待** — 等待 APT/dpkg 锁正常释放，不直接删除仍被进程占用的锁文件
@@ -43,8 +46,10 @@
 | Debian 12 (Bookworm) | Debian 13 (Trixie) | ✅ 支持 | 🔒 稳定 | **当前推荐**，直接升级无需额外参数 |
 | Debian 13 (Trixie) | Debian 14 (Forky) | ⚠️ 实验性 | 🧪 谨慎 | 需 `--allow-testing`，不建议生产环境 |
 | Ubuntu 20.04 (Focal) | Ubuntu 22.04 (Jammy) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级 |
-| Ubuntu 22.04 (Jammy) | Ubuntu 24.04 (Noble) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级 |
-| Ubuntu 24.04 (Noble) | Ubuntu 26.04 (Resolute) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级 |
+| Ubuntu 22.04 (Jammy) | Ubuntu 24.04 (Noble) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级（支持原生 Deb822 `.sources`） |
+| Ubuntu 24.04 (Noble) | Ubuntu 26.04 (Resolute) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级（支持原生 Deb822 `.sources`） |
+| Alpine Linux 3.19–3.22 | 3.20–3.23 | ✅ 支持 | 🔒 稳定 | 轻量 NAT VPS / 容器友好（`apk upgrade --available`） |
+| Rocky / AlmaLinux 8–9 | 9–10 | ✅ 支持 | 🔒 离线编排 | 严格基于官方 ELevate / Leapp，绝不裸跑 `dnf distro-sync` |
 
 > **建议：** 生产系统请升级到 Debian 13 (Trixie)，这是当前稳定版。Debian 8-10 已进入归档范围，镜像、签名和中间升级要求复杂，请先阅读 [历史脚本说明](scripts/README.md) 及 Debian 官方 Release Notes。
 
@@ -109,18 +114,25 @@ sudo bash distro_upgrade.sh --help
 | `-h, --help` | 显示帮助信息 |
 | `-v, --version` | 显示当前系统版本（Debian/Ubuntu） |
 | `-c, --check` | 检查可用升级及系统状态 |
-| `--preflight` | 深度检查 initramfs、动态库依赖和 dpkg 状态，不执行升级 |
+| `--preflight` | 深度检查 initramfs、`/usr`-merge、锁定包、动态库依赖和包管理器状态，不切源 |
+| `--dry-run` | 模拟升级计划与变更预估，不修改系统软件源或软件包 |
+| `--menu` | 打开交互式编号操作菜单 |
 | `-d, --debug` | 启用调试模式，输出详细诊断信息 |
 | `--fix-only` | 修复 dpkg、依赖和 GRUB 配置，不执行升级 |
-| `--fix-grub` | 显式执行 GRUB 引导修复 |
+| `--fix-grub` | 显式执行 GRUB 引导修复（支持 UEFI `--no-nvram --removable` 回退） |
 | `--cleanup` | 清理升级后的系统垃圾（旧内核、废弃包、残留配置） |
-| `--self-update` | 从 GitHub 下载最新版本替换当前脚本 |
-| `--force` | 跳过第一屏和后续交互确认（慎用） |
+| `--report` | 生成脱敏系统诊断报告，便于排障和提交 Issue |
+| `--self-update` | 从 GitHub 与 jsDelivr 校验固定标签哈希后更新当前脚本（支持 `wget`/`curl`） |
+| `--yes` | 跳过启动风险与稳定版确认（Debian testing 仍保留二次确认） |
+| `--force` | 跳过全部交互确认（含 testing，慎用） |
 | `--require-confirm` | 稳定版升级也要求人工确认 |
 | `--auto-reboot` | 升级成功后自动重启（需提前确认控制台可用） |
 | `--stable-only` | 仅升级到稳定版（默认，推荐） |
 | `--allow-testing` | 允许 Debian 13 升级到 Debian 14 Forky（testing，仅 Debian） |
-| `--mirror <cn\|tuna\|ustc>` | 使用指定国内镜像源 |
+| `--mirror <cn\|tuna\|ustc\|auto>` | 指定镜像源或自动测速选优（同时支持 `--mirror=auto`） |
+| `--sources-format <auto\|list\|deb822>` | 指定 APT 源格式；`auto` 下 Debian 13+ / Ubuntu 24.04+ 优先原生 Deb822 |
+| `--ipv4` / `--ipv6` | 强制使用 IPv4 或 IPv6 下载与更新 |
+| `--no-color` | 禁用 ANSI 彩色输出（同时遵循 `NO_COLOR` 环境变量） |
 
 组合选项的顺序不影响结果，例如 `--check --mirror cn` 与 `--mirror cn --check` 等价；`--check`、`--preflight`、`--cleanup` 等动作参数一次只能指定一个。
 
@@ -246,20 +258,20 @@ sudo bash distro_upgrade.sh --self-update
 
 ### 自动备份内容
 
-- APT 源配置（`sources.list` + `sources.list.d/`）
-- 网络接口配置（`/etc/network/interfaces`、systemd-networkd）
-- 升级前 IP 地址与路由表快照
-- 升级前网络接口名称
+- APT / APK / YUM 软件源配置（`sources.list`、`sources.list.d/`、`/etc/apk/repositories`、`/etc/yum.repos.d/`）
+- 网络与 DNS 配置（`/etc/network/interfaces`、`systemd-networkd`、`/etc/netplan/`、NetworkManager、`cloud-init`、`/etc/resolv.conf`）
+- 升级前 IP 地址、路由表与网卡名称快照
+- 自动生成的中文恢复指引 `RESTORE_GUIDE.txt`
 
 ## 💻 系统要求
 
 ### 最低要求
 
-- 主脚本：Debian 11、12、13 或 Ubuntu 20.04 / 22.04 / 24.04 / 26.04 LTS
-- Bash 4.4 或更高版本
-- 根分区可用空间 ≥ 2GB
-- 物理内存 ≥ 384MB
-- 内存 + Swap ≥ 1GB；低内存 VPS 需要有足够磁盘空间创建临时 Swap
+- 主脚本：Debian 11–13、Ubuntu 20.04–26.04 LTS、Alpine Linux 3.19–3.23、Rocky / AlmaLinux 8–10
+- Bash 4.4 或更高版本（Alpine 需预先安装 `bash`）
+- 根分区可用空间 ≥ 2GB（Alpine 最低 ≥ 256MB）
+- 物理内存 ≥ 384MB（Alpine 最低 ≥ 64MB）
+- 内存 + Swap ≥ 1GB（低内存物理机/KVM 会自动按文件系统适配创建临时 Swap；容器环境跳过 `swapon`）
 - 稳定的互联网连接
 - root 权限或可用的 `sudo`
 
@@ -499,7 +511,7 @@ systemctl status networking systemd-networkd NetworkManager
 
 ## 📚 版本与进度
 
-- 当前脚本版本：**v3.8.5**（2026-12-18）
-- 当前生产入口：`distro_upgrade.sh`
-- 当前维护范围：Debian 11 → 12 → 13、Ubuntu LTS 20.04 → 22.04 → 24.04 → 26.04
+- 当前脚本版本：**v4.0.0**（2026-12-18）
+- 当前生产入口：`distro_upgrade.sh`（由 `src/*.sh` 经 `tools/build.sh` 构建生成单文件）
+- 当前维护范围：Debian 11 → 12 → 13、Ubuntu LTS 20.04 → 22.04 → 24.04 → 26.04、Alpine Linux 3.19 → 3.23、Rocky / AlmaLinux 8 → 9 → 10（ELevate/Leapp）
 - 完整版本历史统一记录在 [CHANGELOG.md](CHANGELOG.md)

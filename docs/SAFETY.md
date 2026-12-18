@@ -13,7 +13,11 @@
 - 网络配置只备份和检查，不自动改名或重启。
 - 升级完成后不自动 `autoremove`。
 - 默认不自动重启；只有显式 `--auto-reboot` 才会在升级成功后重启。
-- 所有升级必须是相邻 Debian 大版本或 Ubuntu LTS 相邻版本。
+- 所有升级必须是相邻大版本（Debian 11–13、Ubuntu LTS 20.04–26.04、Alpine 3.19–3.23、Rocky/AlmaLinux 8–10）。
+- APT 升级先执行 `--download-only` 预下载再解包安装，并统一抑制 `needrestart`、`ucf` 与 `apt-listchanges` 的非交互副作用；生成的 `.list` 与 Deb822 `.sources` 绝不含 `deb-src`、`[trusted=yes]` 或 `Trusted: yes`。
+- Rocky / AlmaLinux 跨大版本严禁执行裸 `dnf distro-sync`，只能通过官方 ELevate / Leapp 离线升级并在 `leapp preupgrade` 存在阻塞项（Inhibitor）时硬停止。
+- Alpine 升级必须先备份 `/etc/apk/repositories`，且绝不使用 `--allow-untrusted`。
+- 诊断报告 `--report` 输出前必须对 URL 凭据、密码、令牌字段执行脱敏。
 - 测试版升级必须显式启用并二次确认。
 - 稳定版相邻升级默认自动继续；需要人工确认时使用 `--require-confirm`。
 - 低内存 / NAT VPS 必须先通过资源门槛；过低物理内存、根分区或 `/boot` 空间不足时停止。

@@ -40,11 +40,14 @@ grep -q 'DistroLift' <<<"$help_output" || fail "help misses project name"
 [[ "$compat_help_output" == "$help_output" ]] || fail "compatibility wrapper does not forward help"
 grep -q 'exec bash .*distro_upgrade.sh' "$COMPAT_SCRIPT" \
     || fail "compatibility wrapper depends on the main script executable bit"
-for option in --stable-only --allow-testing --preflight --cleanup --self-update \
-    --require-confirm --auto-reboot; do
+for option in --stable-only --allow-testing --preflight --dry-run --menu --cleanup \
+    --self-update --report --require-confirm --auto-reboot --yes --ipv4 --ipv6 \
+    --no-color --sources-format; do
     grep -q -- "$option" <<<"$help_output" || fail "help misses $option"
 done
-grep -q 'Ubuntu 20.04 (Focal)' <<<"$help_output" || fail "help misses Ubuntu LTS path"
+grep -q 'Ubuntu LTS' <<<"$help_output" || fail "help misses Ubuntu LTS path"
+grep -q 'Alpine Linux' <<<"$help_output" || fail "help misses Alpine path"
+grep -q 'Rocky / Alma' <<<"$help_output" || fail "help misses Rocky/Alma path"
 
 # Source functions without executing main.
 # shellcheck source=../distro_upgrade.sh
@@ -109,10 +112,15 @@ set -e
 [[ "$conflict_status" -ne 0 && "$conflict_output" == *"动作参数只能指定一个"* ]] \
     || fail "conflicting action options are not rejected"
 
-dist_upgrade_count="$(grep -Ec '(apt-get|run_apt_noninteractive) dist-upgrade' "$SCRIPT" || true)"
-[[ "$dist_upgrade_count" -le 2 ]] || fail "dist-upgrade should run at most once per distro path"
+# dist-upgrade runs once for download-only and once for real install in the shared APT pipeline.
+dist_upgrade_real_count="$(grep -Ec 'run_apt_noninteractive dist-upgrade -y \\' "$SCRIPT" || true)"
+[[ "$dist_upgrade_real_count" -eq 1 ]] || fail "real dist-upgrade should exist exactly once in shared APT pipeline"
 grep -q '^deb-src ' "$SCRIPT" && fail "generated sources should not include deb-src"
+grep -Eq 'Types:.*deb-src' "$SCRIPT" && fail "generated Deb822 sources should not include deb-src"
 grep -Fq '[trusted=yes]' "$SCRIPT" && fail "production path bypasses APT signatures"
+grep -Eqi 'Trusted:[[:space:]]*yes' "$SCRIPT" && fail "Deb822 sources bypass APT signatures"
+grep -Eq '^[[:space:]]*(\$USE_SUDO[[:space:]]+)?dnf[[:space:]].*distro-sync' "$SCRIPT" \
+    && fail "EL driver must never run raw dnf distro-sync"
 grep -q '拒绝自动绕过签名检查' "$SCRIPT" || fail "missing safe GPG failure path"
 grep -q 'check_initramfs_health' "$SCRIPT" || fail "missing initramfs preflight"
 grep -q 'check_runtime_injection' "$SCRIPT" || fail "missing runtime injection check"
@@ -126,7 +134,7 @@ grep -q 'show_initial_startup_banner' "$SCRIPT" || fail "missing first-screen ba
 grep -q 'fetch_hit_stats\|visitor-badge.laobi.icu' "$SCRIPT" \
     && fail "production script still performs third-party statistics requests"
 
-default_entry_block="$(sed -n '/show_initial_startup_banner/,/# OS 类型分流/p' "$SCRIPT")"
+default_entry_block="$(sed -n '/show_initial_startup_banner/,/os_id=\$(get_os_id)/p' "$SCRIPT")"
 startup_line="$(grep -n -m1 'show_initial_startup_banner' <<<"$default_entry_block" | cut -d: -f1)"
 check_line="$(grep -n -m1 'check_system' <<<"$default_entry_block" | cut -d: -f1)"
 [[ -n "$startup_line" && -n "$check_line" && "$startup_line" -lt "$check_line" ]] \
@@ -189,10 +197,8 @@ grep -q 'verify_boot_loader' <<<"$post_fixes_block" \
 reboot_block="$(function_block safe_reboot)"
 grep -q 'BOOTLOADER_ACTION_REQUIRED' <<<"$reboot_block" \
     || fail "safe_reboot does not block on a pending bootloader action"
-for upgrade_func in main_upgrade ubuntu_upgrade; do
-    grep -q 'BOOTLOADER_ACTION_REQUIRED' <<<"$(function_block "$upgrade_func")" \
-        || fail "$upgrade_func ignores a pending bootloader action"
-done
+grep -q 'BOOTLOADER_ACTION_REQUIRED' <<<"$(function_block run_apt_upgrade_pipeline)" \
+    || fail "run_apt_upgrade_pipeline ignores a pending bootloader action"
 
 # --fix-grub 必须检查 grub-install 真实退出码，不再用管道吞掉状态
 fix_grub_block="$(function_block fix_grub_mode)"
@@ -226,8 +232,12 @@ grep -q 'rm -f -- "\$f"' <<<"$cleanup_body" \
     || fail "cleanup does not quote obsolete config paths"
 
 run_apt_body="$(function_block run_apt_noninteractive)"
-grep -q '\$USE_SUDO env DEBIAN_FRONTEND=noninteractive apt-get' <<<"$run_apt_body" \
+grep -q '\$USE_SUDO env DEBIAN_FRONTEND=noninteractive' <<<"$run_apt_body" \
     || fail "sudo apt helper drops DEBIAN_FRONTEND"
+grep -q 'NEEDRESTART_MODE=l' <<<"$run_apt_body" \
+    || fail "apt helper does not suppress needrestart auto-restarts"
+grep -q 'UCF_FORCE_CONFFOLD=1' <<<"$run_apt_body" \
+    || fail "apt helper does not set UCF_FORCE_CONFFOLD=1"
 grep -q 'DEBIAN_FRONTEND=noninteractive \$USE_SUDO apt-get' "$SCRIPT" \
     && fail "legacy noninteractive apt invocation remains"
 
@@ -268,7 +278,7 @@ grep -q 'mkdir -p "\$RUN_DIR"' <<<"$prep_block" \
 fix_only_block="$(function_block fix_only_mode)"
 grep -q 'mkdir -p "\$RUN_DIR"' <<<"$fix_only_block" \
     || fail "fix-only does not create the log dir before the first tee"
-for version_probe in check_upgrade check_upgrade_ubuntu main_upgrade ubuntu_upgrade; do
+for version_probe in check_upgrade_debian check_upgrade_ubuntu check_upgrade_alpine check_upgrade_el main_upgrade ubuntu_upgrade alpine_upgrade el_upgrade; do
     grep -q 'get_current_version) || true' <<<"$(function_block "$version_probe")" \
         || fail "$version_probe aborts instead of reporting version detection failure"
 done
@@ -373,19 +383,17 @@ grep -q '当前为测试版本' <<<"$debian_testing_check" \
     || fail "Debian 14 check should report testing status"
 grep -q '已是最新稳定版本' <<<"$debian_testing_check" \
     && fail "Debian 14 check falsely claimed latest stable"
-[[ "$(grep -c 'backup_primary_sources_list.*sources.list.backup' "$SCRIPT")" -eq 2 ]] \
-    || fail "both distro paths must guard the primary sources backup"
+[[ "$(grep -c 'backup_primary_sources_list' <<<"$(function_block run_apt_upgrade_pipeline)")" -ge 1 ]] \
+    || fail "shared APT pipeline must guard the primary sources backup"
 grep -Fq 'sources.list.backup.${RUN_ID}' "$SCRIPT" \
     || fail "primary sources backups are not unique per run"
 
-for upgrade_func in main_upgrade ubuntu_upgrade; do
-    upgrade_block="$(function_block "$upgrade_func")"
-    source_backup_line="$(grep -n -m1 'backup_primary_sources_list' <<<"$upgrade_block" | cut -d: -f1)"
-    preparation_line="$(grep -n -m1 'pre_upgrade_preparation' <<<"$upgrade_block" | cut -d: -f1)"
-    [[ -n "$source_backup_line" && -n "$preparation_line" \
-        && "$source_backup_line" -lt "$preparation_line" ]] \
-        || fail "$upgrade_func edits sources before backing them up"
-done
+pipeline_block="$(function_block run_apt_upgrade_pipeline)"
+source_backup_line="$(grep -n -m1 'backup_primary_sources_list' <<<"$pipeline_block" | cut -d: -f1)"
+preparation_line="$(grep -n -m1 'pre_upgrade_preparation' <<<"$pipeline_block" | cut -d: -f1)"
+[[ -n "$source_backup_line" && -n "$preparation_line" \
+    && "$source_backup_line" -lt "$preparation_line" ]] \
+    || fail "run_apt_upgrade_pipeline edits sources before backing them up"
 
 orig_findmnt="$(declare -f findmnt 2>/dev/null || true)"
 orig_lsblk="$(declare -f lsblk 2>/dev/null || true)"

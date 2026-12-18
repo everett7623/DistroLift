@@ -16,3 +16,48 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Run checks
         run: make check
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian-12
+            image: debian:12-slim
+            setup: ""
+            expect_version: "Debian 12 (bookworm)"
+          - name: debian-13
+            image: debian:13-slim
+            setup: ""
+            expect_version: "Debian 13 (trixie)"
+          - name: ubuntu-22.04
+            image: ubuntu:22.04
+            setup: ""
+            expect_version: "Ubuntu 22.04 (jammy)"
+          - name: ubuntu-24.04
+            image: ubuntu:24.04
+            setup: ""
+            expect_version: "Ubuntu 24.04 (noble)"
+          - name: alpine-3.20
+            image: alpine:3.20
+            setup: "apk add --no-cache bash >/dev/null"
+            expect_version: "Alpine Linux 3.20 (v3.20)"
+          - name: rocky-9
+            image: rockylinux:9-minimal
+            setup: ""
+            expect_version: "Rocky Linux 9 (el9)"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Smoke test on ${{ matrix.name }}
+        run: |
+          docker run --rm -v "${PWD}:/work:ro" -w /work "${{ matrix.image }}" sh -eu -c '
+            if [ -n "'"${{ matrix.setup }}"'" ]; then
+              '"${{ matrix.setup }}"'
+            fi
+            ver="$(bash /work/distro_upgrade.sh --version --no-color)"
+            echo "version: $ver"
+            printf "%s\n" "$ver" | grep -Fq "'"${{ matrix.expect_version }}"'"
+            bash /work/distro_upgrade.sh --check --no-color
+          '

@@ -13,9 +13,11 @@ Windows 可使用 Git Bash 进行语法检查，但完整行为测试必须在�
 
 ## 项目结构
 
-- `distro_upgrade.sh`：当前支持的统一入口。
+- `src/*.sh`：模块化源码（核心 UI、系统与 Swap、引导器、共享 APT 引擎、Debian/Ubuntu/Alpine/EL 驱动、自更新与诊断报告、主入口）。
+- `tools/build.sh`：将 `src/*.sh` 按顺序构建为根目录单一可分发脚本 `distro_upgrade.sh`（支持 `--check` 校验同步）。
+- `distro_upgrade.sh`：构建产物与统一生产入口（用户侧保持单文件零依赖体验；修改源码后务必执行 `make build`）。
 - `scripts/`：历史分版本脚本，仅供参考。
-- `tests/smoke.sh`：无特权冒烟测试。
+- `tests/smoke.sh` 与 `tests/unit.sh`：无特权冒烟测试与行为级单元测试。
 - `docs/SAFETY.md`：高风险操作约束。
 
 ## 测试层级

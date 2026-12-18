@@ -4,6 +4,33 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，当前版本与 README 的版本进度保持一致。
 
+## v4.0.0 - 2026-12-18
+
+### 架构重构
+
+- 源码拆分为 11 个职责清晰的模块（`src/00_header.sh` ~ `src/90_main.sh`），通过 `tools/build.sh` 与 `make build` 构建为根目录单一零依赖分发文件 `distro_upgrade.sh`，并在 CI 中通过 `make verify-build` 强制校验同步。
+- 抽取统一 APT 升级流水线 `run_apt_upgrade_pipeline()`，彻底消除 Debian 与 Ubuntu 双路径重复编排与漂移。
+
+### 新增多系统驱动
+
+- **Alpine Linux 驱动**（`3.19 → 3.20 → 3.21 → 3.22 → 3.23`）：支持国内/官方镜像源、64MB/256MB 轻量资源门槛、`--dry-run`（`apk upgrade --simulate`）、`/etc/apk/repositories` 备份与 `apk upgrade --available`（禁用 `--allow-untrusted`）。
+- **Rocky Linux / AlmaLinux 驱动**（`8 → 9 → 10`）：严格基于官方 **ELevate / Leapp** 离线升级编排，绝不裸跑 `dnf distro-sync`；强制 `leapp preupgrade` 零阻塞（Inhibitor）门控后再执行 `leapp upgrade`。
+
+### 新增功能与安全加固
+
+- **预下载解耦阶段**：APT 升级在解包前新增 `--download-only` 预下载阶段，网络中断不留下半升级状态。
+- **原生 Deb822 `.sources` 支持**：`--sources-format auto|list|deb822`；Debian 13+ / Ubuntu 24.04+ 在密钥环就绪时默认生成带 `Signed-By` 的 `.sources`（绝不含 `deb-src` 或 `Trusted: yes`），Debian 14 testing 自动省略 `-updates` 避免镜像 404。
+- **非交互升级防阻塞**：`run_apt_noninteractive()` 统一注入 `NEEDRESTART_MODE=l`、`NEEDRESTART_SUSPEND=1`、`UCF_FORCE_CONFFOLD=1`、`APT_LISTCHANGES_FRONTEND=none` 与 APT 重试/超时选项；非 root `sudo` 模式增加后台凭据保活并在退出时清理。
+- **容器与文件系统感知 Swap**：容器环境跳过 `swapon` 避免误中止；Btrfs 使用 `truncate` + `chattr +C` + `dd` 禁用 CoW 创建 Swap；ZFS/tmpfs 自动跳过；`fallocate` 被 `swapon` 拒绝时回退 `dd` 重试。
+- **引导器与网络兼容**：`verify_boot_loader()` 增加 `has_grub_installed()` 避免对 `extlinux`/`systemd-boot` 误报；UEFI `--fix-grub` 在 NVRAM 只读云主机自动回退 `--no-nvram --removable`；网络备份补齐 `/etc/netplan/`、NetworkManager、`/etc/resolv.conf` 与 `cloud-init`，并自动生成 `RESTORE_GUIDE.txt`。
+- **深度预检增强**：新增 `/usr`-merge 门控（Debian 13+）、`apt-mark showhold` 与 `/etc/apt/preferences*` 告警、Debian 11 → 12 `systemd-resolved` 拆分提醒、SSH 裸跑未在 `tmux`/`screen` 警示，以及基于 `boot_id` 的跨代未重启拦截。
+- **新 CLI 与终端 UI**：新增 `--dry-run`、`--menu`、`--mirror auto`（自动测速选优）及 `--mirror=val` 语法、`--ipv4`/`--ipv6`、`--yes`、`--no-color`（遵循 `NO_COLOR`）、`--report`（自动脱敏密码与令牌的诊断报告），`--self-update` 增加 `curl` 回退；全面重构为自适应宽度左引导线 UI、仪表盘状态徽章、阶段计时与升级总结卡片。
+
+### 测试与 CI
+
+- 新增独立行为级单元测试套件 `tests/unit.sh`（覆盖多系统映射、Deb822/Alpine 源渲染、容器/Btrfs Swap、非 GRUB 引导、脱敏校验、重启状态守卫与 EL/Leapp 门控）。
+- `.github/workflows/ci.yml` 新增 6 发行版官方 Docker 容器冒烟矩阵（`debian:12/13`、`ubuntu:22.04/24.04`、`alpine:3.20`、`rockylinux:9`）。
+
 ## v3.8.5 - 2026-12-18
 
 ### 修复
@@ -365,7 +392,8 @@
 
 | 工具版本 | 主脚本支持范围 | 状态 |
 |---|---|---|
-| 3.8.x | Debian 11-13；Ubuntu LTS 20.04-26.04 | 当前维护；Debian 14 仅实验性支持 |
+| 4.0.x | Debian 11-13；Ubuntu LTS 20.04-26.04；Alpine 3.19-3.23；Rocky/Alma 8-10 | 当前维护（模块化构建单文件）；Debian 14 仅实验性支持 |
+| 3.8.x | Debian 11-13；Ubuntu LTS 20.04-26.04 | 历史稳定系列 |
 | 3.7.x | Debian 11-13；Ubuntu LTS 20.04-26.04 | 历史版本 |
 | 3.3.x-3.6.x | Debian 11-13 | 历史版本，不再维护 |
 | 1.x-3.2.x | 早期 Debian 升级路径 | 历史版本，不建议继续使用 |

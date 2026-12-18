@@ -5,9 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Current Project State
 
 - Project display name: DistroLift.
-- Current production script: `distro_upgrade.sh` v3.8.5 (`SCRIPT_DATE=2026-12-18`).
-- Production scope: Debian 11 -> 12 -> 13 and Ubuntu LTS 20.04 -> 22.04 -> 24.04 -> 26.04.
-- Ubuntu 26.04 codename is `resolute`.
+- Current production script: `distro_upgrade.sh` v4.0.0 (`SCRIPT_DATE=2026-12-18`), assembled from modular `src/*.sh` sources via `make build` (`tools/build.sh`).
+- Production scope: Debian 11 -> 12 -> 13, Ubuntu LTS 20.04 -> 22.04 -> 24.04 -> 26.04 (`resolute`), Alpine Linux 3.19 -> 3.23, and Rocky/AlmaLinux 8 -> 9 -> 10 (ELevate/Leapp offline upgrade only).
 - Stable adjacent upgrades are automation-first and continue by default; use `--require-confirm` to restore manual confirmation.
 - Debian 13 -> 14 remains gated by `--allow-testing` and requires explicit `YES` confirmation unless forced.
 - `--auto-reboot` is opt-in only. Successful upgrades do not reboot automatically by default.
@@ -36,10 +35,13 @@ make check
 Individual validation commands:
 
 ```bash
+make build
+make verify-build
 make syntax
 make shellcheck
 make test
 bash tests/smoke.sh
+bash tests/unit.sh
 ```
 
 - `make syntax` checks the two root entry scripts plus the single-level `scripts/*.sh` and `tests/*.sh` globs.

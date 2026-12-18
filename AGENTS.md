@@ -5,9 +5,12 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 ## Current Project State
 
 - Project display name: DistroLift.
-- Current production script: `distro_upgrade.sh` v3.8.5 (`SCRIPT_DATE=2026-12-18`).
-- Production scope: Debian 11 -> 12 -> 13 and Ubuntu LTS 20.04 -> 22.04 -> 24.04 -> 26.04.
-- Ubuntu 26.04 codename is `resolute`.
+- Current production script: `distro_upgrade.sh` v4.0.0 (`SCRIPT_DATE=2026-12-18`), built from `src/*.sh` via `tools/build.sh` (`make build`).
+- Production scope:
+  - Debian 11 -> 12 -> 13 (plus 13 -> 14 Forky gated by `--allow-testing`).
+  - Ubuntu LTS 20.04 -> 22.04 -> 24.04 -> 26.04 (`resolute`).
+  - Alpine Linux 3.19 -> 3.20 -> 3.21 -> 3.22 -> 3.23 (`apk upgrade --available`).
+  - Rocky Linux / AlmaLinux 8 -> 9 -> 10 (strictly via official ELevate / Leapp offline orchestration; never raw `dnf distro-sync`).
 - Stable adjacent upgrades are automation-first and continue by default; use `--require-confirm` to restore manual confirmation.
 - Debian 13 -> 14 remains gated by `--allow-testing` and requires explicit `YES` confirmation unless forced.
 - `--auto-reboot` is opt-in only. Successful upgrades do not reboot automatically by default.
@@ -17,11 +20,13 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 ## Build & Test
 
 ```bash
-make check          # Full CI: syntax check + shellcheck + smoke tests
+make build          # Assemble distro_upgrade.sh from src/*.sh
+make check          # Full CI: verify-build + syntax check + shellcheck + smoke & unit tests
 make syntax         # bash -n on all .sh files
 make shellcheck     # Static analysis; skipped by Makefile when shellcheck is missing
-make test           # Smoke tests only
+make test           # Smoke tests + unit tests
 bash tests/smoke.sh # Run smoke tests directly
+bash tests/unit.sh  # Run unit tests directly
 ```
 
 Smoke tests are non-privileged. They source the main script and cover Debian / Ubuntu version mapping, Ubuntu mirror selection including `ubuntu-ports`, low-memory VPS resource gates, required CLI flags, and hard safety invariants.
