@@ -113,7 +113,7 @@ set -e
     || fail "conflicting action options are not rejected"
 
 # dist-upgrade runs once for download-only and once for real install in the shared APT pipeline.
-dist_upgrade_real_count="$(grep -Ec 'run_apt_noninteractive dist-upgrade -y \\' "$SCRIPT" || true)"
+dist_upgrade_real_count="$(grep -E 'run_apt_noninteractive dist-upgrade -y' "$SCRIPT" | grep -vc -- '--download-only' || true)"
 [[ "$dist_upgrade_real_count" -eq 1 ]] || fail "real dist-upgrade should exist exactly once in shared APT pipeline"
 grep -q '^deb-src ' "$SCRIPT" && fail "generated sources should not include deb-src"
 grep -Eq 'Types:.*deb-src' "$SCRIPT" && fail "generated Deb822 sources should not include deb-src"
