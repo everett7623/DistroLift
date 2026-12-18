@@ -26,19 +26,19 @@ jobs:
         include:
           - name: debian-12
             image: debian:12-slim
-            setup: ""
+            setup: ":"
             expect_version: "Debian 12 (bookworm)"
           - name: debian-13
             image: debian:13-slim
-            setup: ""
+            setup: ":"
             expect_version: "Debian 13 (trixie)"
           - name: ubuntu-22.04
             image: ubuntu:22.04
-            setup: ""
+            setup: ":"
             expect_version: "Ubuntu 22.04 (jammy)"
           - name: ubuntu-24.04
             image: ubuntu:24.04
-            setup: ""
+            setup: ":"
             expect_version: "Ubuntu 24.04 (noble)"
           - name: alpine-3.20
             image: alpine:3.20
@@ -46,18 +46,26 @@ jobs:
             expect_version: "Alpine Linux 3.20 (v3.20)"
           - name: rocky-9
             image: rockylinux:9-minimal
-            setup: ""
+            setup: ":"
             expect_version: "Rocky Linux 9 (el9)"
     steps:
       - uses: actions/checkout@v4
       - name: Smoke test on ${{ matrix.name }}
+        env:
+          CONTAINER_IMAGE: ${{ matrix.image }}
+          CONTAINER_SETUP: ${{ matrix.setup }}
+          EXPECT_VERSION: ${{ matrix.expect_version }}
         run: |
-          docker run --rm -v "${PWD}:/work:ro" -w /work "${{ matrix.image }}" sh -eu -c '
-            if [ -n "'"${{ matrix.setup }}"'" ]; then
-              '"${{ matrix.setup }}"'
-            fi
-            ver="$(bash /work/distro_upgrade.sh --version --no-color)"
-            echo "version: $ver"
-            printf "%s\n" "$ver" | grep -Fq "'"${{ matrix.expect_version }}"'"
-            bash /work/distro_upgrade.sh --check --no-color
-          '
+          docker run --rm \
+            -e CONTAINER_SETUP \
+            -e EXPECT_VERSION \
+            -v "${PWD}:/work:ro" \
+            -w /work \
+            "${CONTAINER_IMAGE}" \
+            sh -eu -c '
+              eval "$CONTAINER_SETUP"
+              ver="$(bash /work/distro_upgrade.sh --version --no-color)"
+              echo "version: $ver"
+              printf "%s\n" "$ver" | grep -Fq "$EXPECT_VERSION"
+              bash /work/distro_upgrade.sh --check --no-color
+            '
