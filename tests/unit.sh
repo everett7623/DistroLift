@@ -23,8 +23,27 @@ trap - EXIT
 
 [[ "$(get_next_version 3.19 alpine)" == "3.20" ]] || fail "Alpine 3.19 -> 3.20"
 [[ "$(get_next_version 3.22 alpine)" == "3.23" ]] || fail "Alpine 3.22 -> 3.23"
-[[ -z "$(get_next_version 3.23 alpine)" ]] || fail "Alpine 3.23 latest"
+[[ "$(get_next_version 3.23 alpine)" == "3.24" ]] || fail "Alpine 3.23 -> 3.24"
+[[ "$(get_next_version 3.24 alpine)" == "3.25" ]] || fail "Alpine 3.24 -> 3.25"
+[[ -z "$(STABLE_ONLY=1 get_next_version 3.25 alpine)" ]] || fail "Alpine 3.25 stable latest"
+[[ "$(STABLE_ONLY=0 get_next_version 3.25 alpine)" == "edge" ]] || fail "Alpine 3.25 -> edge beta"
+[[ -z "$(STABLE_ONLY=0 get_next_version edge alpine)" ]] || fail "Alpine edge latest"
 [[ "$(get_version_info 3.18 alpine)" == "v3.18|eol" ]] || fail "Alpine 3.18 eol"
+[[ "$(get_version_info edge alpine)" == "edge|beta" ]] || fail "Alpine edge status"
+
+# Beta / Testing / Interim mappings for Debian & Ubuntu
+[[ -z "$(STABLE_ONLY=1 get_next_version 14 debian)" ]] || fail "Debian 14 blocked in stable-only"
+[[ "$(STABLE_ONLY=0 get_next_version 14 debian)" == "sid" ]] || fail "Debian 14 -> sid in beta"
+[[ -z "$(STABLE_ONLY=0 get_next_version sid debian)" ]] || fail "Debian sid latest"
+[[ "$(get_version_info sid debian)" == "sid|unstable" ]] || fail "Debian sid status"
+
+[[ -z "$(STABLE_ONLY=1 get_next_version 26.04 ubuntu)" ]] || fail "Ubuntu 26.04 LTS latest in stable-only"
+[[ "$(STABLE_ONLY=0 get_next_version 26.04 ubuntu)" == "26.10" ]] || fail "Ubuntu 26.04 -> 26.10 in beta"
+[[ "$(STABLE_ONLY=0 get_next_version 26.10 ubuntu)" == "27.04" ]] || fail "Ubuntu 26.10 -> 27.04 in beta"
+[[ -z "$(STABLE_ONLY=0 get_next_version 27.04 ubuntu)" ]] || fail "Ubuntu 27.04 beta latest"
+[[ "$(STABLE_ONLY=0 get_next_version 25.04 ubuntu)" == "25.10" ]] || fail "Ubuntu 25.04 -> 25.10 interim"
+[[ "$(get_version_info 26.10 ubuntu)" == "stonking|interim" ]] || fail "Ubuntu 26.10 status"
+[[ "$(get_version_info 27.04 ubuntu)" == "tenacious|beta" ]] || fail "Ubuntu 27.04 status"
 
 [[ "$(get_next_version 8 rocky)" == "9" ]] || fail "Rocky 8 -> 9"
 [[ "$(get_next_version 9 almalinux)" == "10" ]] || fail "AlmaLinux 9 -> 10"
@@ -43,6 +62,12 @@ grep -qi 'deb-src\|Trusted:' <<<"$deb13_822" && fail "Debian 13 Deb822 unsafe en
 deb14_list="$(render_debian_sources 14 forky list)"
 grep -q 'forky-updates' <<<"$deb14_list" && fail "Debian 14 testing should omit -updates to avoid mirror 404"
 
+deb_sid_822="$(render_debian_sources sid sid deb822)"
+grep -q '^Suites: sid$' <<<"$deb_sid_822" || fail "Debian sid Deb822 missing Suites: sid"
+grep -q 'sid-security\|sid-updates' <<<"$deb_sid_822" && fail "Debian sid must not emit security/updates suites"
+grep -q 'non-free-firmware' <<<"$deb_sid_822" || fail "Debian sid missing non-free-firmware"
+grep -qi 'deb-src\|Trusted:' <<<"$deb_sid_822" && fail "Debian sid unsafe entries"
+
 ub26_822="$(
     SCRIPT_PATH="$SCRIPT" bash -c '
         source "$SCRIPT_PATH"
@@ -56,26 +81,31 @@ grep -q '^URIs: http://mirrors.aliyun.com/ubuntu-ports$' <<<"$ub26_822" || fail 
 grep -q '^Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg$' <<<"$ub26_822" || fail "Ubuntu Deb822 Signed-By"
 grep -qi 'deb-src\|Trusted:' <<<"$ub26_822" && fail "Ubuntu Deb822 unsafe entries"
 
-# 3. Alpine repositories rendering
-alpine_cn="$(MIRROR=cn render_alpine_repositories 3.22)"
-grep -q '^https://mirrors.aliyun.com/alpine/v3.22/main$' <<<"$alpine_cn" || fail "Alpine cn main repo"
-grep -q '^https://mirrors.aliyun.com/alpine/v3.22/community$' <<<"$alpine_cn" || fail "Alpine cn community repo"
+# 3. Alpine repositories rendering (stable & edge)
+alpine_cn="$(MIRROR=cn render_alpine_repositories 3.25)"
+grep -q '^https://mirrors.aliyun.com/alpine/v3.25/main$' <<<"$alpine_cn" || fail "Alpine cn main repo"
+grep -q '^https://mirrors.aliyun.com/alpine/v3.25/community$' <<<"$alpine_cn" || fail "Alpine cn community repo"
 grep -q 'edge' <<<"$alpine_cn" && fail "Alpine stable upgrade should not emit edge"
 
-# 4. CLI =value flags, --ipv4, --no-color, --sources-format
-cli_v40_probe="$(
+alpine_edge="$(MIRROR=tuna render_alpine_repositories edge)"
+grep -q '^https://mirrors.tuna.tsinghua.edu.cn/alpine/edge/main$' <<<"$alpine_edge" || fail "Alpine edge main repo"
+grep -q '^https://mirrors.tuna.tsinghua.edu.cn/alpine/edge/community$' <<<"$alpine_edge" || fail "Alpine edge community repo"
+grep -q 'vedge' <<<"$alpine_edge" && fail "Alpine edge must not prepend v prefix"
+
+# 4. CLI =value flags, --ipv4, --no-color, --sources-format, --allow-beta
+cli_v41_probe="$(
     SCRIPT_PATH="$SCRIPT" bash -c '
         source "$SCRIPT_PATH"
         trap - EXIT
         log_info() { :; }
         log_debug() { :; }
         check_upgrade() {
-            printf "%s|%s|%s|%s|%s\n" "$MIRROR" "$IP_VERSION" "$NO_COLOR_FLAG" "$SOURCES_FORMAT" "$ASSUME_YES"
+            printf "%s|%s|%s|%s|%s|%s\n" "$MIRROR" "$IP_VERSION" "$NO_COLOR_FLAG" "$SOURCES_FORMAT" "$ASSUME_YES" "$STABLE_ONLY"
         }
-        main --check --mirror=tuna --ipv4 --no-color --sources-format=deb822 --yes
+        main --check --mirror=tuna --ipv4 --no-color --sources-format=deb822 --yes --allow-beta
     '
 )"
-[[ "$cli_v40_probe" == "tuna|4|1|deb822|1" ]] || fail "CLI v4.0 flags parsing failed: $cli_v40_probe"
+[[ "$cli_v41_probe" == "tuna|4|1|deb822|1|0" ]] || fail "CLI v4.1 flags parsing failed: $cli_v41_probe"
 
 # 5. Container & Btrfs/ZFS Swap compatibility + Alpine low-resource thresholds
 container_swap_probe="$(

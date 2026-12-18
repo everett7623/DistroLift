@@ -198,7 +198,8 @@ show_project_intro_banner() {
     ui_hr "─"
     cat >&2 << EOF
 │ 项目主页: https://github.com/everett7623/DistroLift
-│ 支持系统: Debian 11/12/13 | Ubuntu LTS 20.04~26.04 | Alpine 3.19~3.23 | Rocky/Alma 8~10
+│ 稳定通道: Debian 11→13 | Ubuntu LTS 20.04→26.04 | Alpine 3.19→3.25 | Rocky/Alma 8→10
+│ 测试/Beta: Debian 14(Forky)/sid | Ubuntu 26.10/27.04(Beta) | Alpine edge（需 --allow-beta）
 │ 当前模式: ${mode}
 │ 执行计划: ${plan}
 │
@@ -219,6 +220,7 @@ show_project_intro_banner() {
 │ 提示:
 │   • 先做只读深度预检: sudo bash ${SCRIPT_NAME} --preflight
 │   • 模拟升级预览变更: sudo bash ${SCRIPT_NAME} --dry-run
+│   • 升至测试/Beta版: sudo bash ${SCRIPT_NAME} --allow-beta
 EOF
     ui_hr "═"
     printf '\n' >&2
@@ -275,7 +277,7 @@ show_initial_startup_banner() {
     if [[ "${DRY_RUN:-0}" == "1" ]]; then
         plan="模拟模式 (--dry-run)：仅检查和演练升级计划，不修改系统软件源与包"
     elif [[ "${STABLE_ONLY:-1}" == "0" ]]; then
-        plan="自动检测当前系统版本；Debian 允许 testing 路径（需二次确认）"
+        plan="自动检测当前系统版本；已启用测试/Beta通道（Debian 14/sid、Ubuntu 26.10/27.04、Alpine edge，需二次确认）"
     fi
 
     confirm_startup_risk "启动确认" "$plan"
@@ -334,8 +336,9 @@ ${PROJECT_NAME} v${SCRIPT_VERSION} (${SCRIPT_DATE}) — ${PROJECT_SUBTITLE}
   --force                   跳过全部交互确认（含 testing，慎用）
   --require-confirm         稳定版相邻升级也要求逐次人工确认
   --auto-reboot             升级成功后自动重启（需提前确认带外控制台）
-  --stable-only             仅升级到稳定版（Debian 默认，跳过 testing）
-  --allow-testing           允许 Debian 13 → 14 Forky（testing，仅 Debian）
+  --stable-only             仅升级到稳定版/LTS（默认，跳过测试与 Beta 版本）
+  --allow-testing           允许升级到测试/Beta/新版本通道（二次 YES 确认）
+  --allow-beta              --allow-testing 的别名，启用各发行版 Beta/新版本通道
   --mirror <name>           指定镜像源: cn|tuna|ustc|auto（也支持 --mirror=cn）
   --sources-format <fmt>    APT 源格式: auto|list|deb822（默认 auto）
   --ipv4 / --ipv6           强制使用 IPv4 或 IPv6 下载与更新
@@ -343,9 +346,11 @@ ${PROJECT_NAME} v${SCRIPT_VERSION} (${SCRIPT_DATE}) — ${PROJECT_SUBTITLE}
 
 支持的升级路径:
   • Debian      : 11 (Bullseye) → 12 (Bookworm) → 13 (Trixie) [stable]
-                                → 14 (Forky) [testing，需 --allow-testing]
-  • Ubuntu LTS  : 20.04 (Focal) → 22.04 (Jammy) → 24.04 (Noble) → 26.04 (Resolute)
-  • Alpine Linux: 3.19 → 3.20 → 3.21 → 3.22 → 3.23
+                  → 14 (Forky) [testing] → sid [unstable]（需 --allow-beta）
+  • Ubuntu      : LTS 20.04 (Focal) → 22.04 (Jammy) → 24.04 (Noble) → 26.04 (Resolute)
+                  过渡/Beta: 24.10~25.10 → 26.04 → 26.10 (Stonking) → 27.04 (Tenacious)（需 --allow-beta）
+  • Alpine Linux: 3.19 → 3.20 → 3.21 → 3.22 → 3.23 → 3.24 → 3.25 [stable]
+                  → edge [rolling beta]（需 --allow-beta）
   • Rocky / Alma: 8 → 9 → 10（通过官方 ELevate / Leapp 离线升级编排）
 
 常用示例:
@@ -367,30 +372,32 @@ show_interactive_menu() {
     fi
 
     ui_section "${PROJECT_NAME} v${SCRIPT_VERSION} 交互式菜单"
-    cat >&2 << 'EOF'
+  cat >&2 << 'EOF'
   1. 检查系统与可升级版本 (--check)
   2. 升级前深度预检 (--preflight)
   3. 模拟升级预览 (--dry-run)
-  4. 执行相邻版本升级
-  5. 升级后系统清理 (--cleanup)
-  6. 仅修复系统依赖与配置 (--fix-only)
-  7. 专项修复 GRUB 引导 (--fix-grub)
-  8. 生成脱敏诊断报告 (--report)
-  9. 检查并更新脚本 (--self-update)
+  4. 执行相邻稳定版升级 (--stable-only)
+  5. 升级到测试 / Beta 新版本 (--allow-beta)
+  6. 升级后系统清理 (--cleanup)
+  7. 仅修复系统依赖与配置 (--fix-only)
+  8. 专项修复 GRUB 引导 (--fix-grub)
+  9. 生成脱敏诊断报告 (--report)
+  10. 检查并更新脚本 (--self-update)
   0. 退出
 EOF
     ui_hr "─"
-    safe_read "请选择操作编号 [0-9]: " "0"
+    safe_read "请选择操作编号 [0-10]: " "0"
     case "$REPLY" in
-        1) echo "check" ;;
-        2) echo "preflight" ;;
-        3) echo "dry-run" ;;
-        4) echo "upgrade" ;;
-        5) echo "cleanup" ;;
-        6) echo "fix-only" ;;
-        7) echo "fix-grub" ;;
-        8) echo "report" ;;
-        9) echo "self-update" ;;
+        1)  echo "check" ;;
+        2)  echo "preflight" ;;
+        3)  echo "dry-run" ;;
+        4)  echo "upgrade" ;;
+        5)  echo "upgrade-beta" ;;
+        6)  echo "cleanup" ;;
+        7)  echo "fix-only" ;;
+        8)  echo "fix-grub" ;;
+        9)  echo "report" ;;
+        10) echo "self-update" ;;
         0|"") echo "exit" ;;
         *)
             log_error "无效编号: $REPLY"

@@ -52,7 +52,11 @@ get_version_info() {
             ;;
         alpine)
             status="${ALPINE_STATUS[$version]:-unsupported}"
-            echo "v${version}|${status}"
+            if [[ "$version" == "edge" ]]; then
+                echo "edge|${status}"
+            else
+                echo "v${version}|${status}"
+            fi
             return
             ;;
         rocky|almalinux)
@@ -74,10 +78,18 @@ get_next_version() {
 
     case "$os_id" in
         ubuntu)
-            echo "${UBUNTU_NEXT[$version]:-}"
+            if [[ "${STABLE_ONLY:-1}" == "0" ]]; then
+                echo "${UBUNTU_BETA_NEXT[$version]:-}"
+            else
+                echo "${UBUNTU_NEXT[$version]:-}"
+            fi
             return
             ;;
         alpine)
+            if [[ "$version" == "3.25" ]]; then
+                [[ "${STABLE_ONLY:-1}" == "1" ]] && echo "" || echo "edge"
+                return
+            fi
             echo "${ALPINE_NEXT[$version]:-}"
             return
             ;;
@@ -88,9 +100,13 @@ get_next_version() {
     esac
 
     local nxt="${DEBIAN_NEXT[$version]:-}"
-    # Debian 13 → 14 受 STABLE_ONLY 门控（14 为 testing）
+    # Debian 13 → 14 (testing) 与 14 → sid (unstable) 受 STABLE_ONLY 门控
     if [[ "$version" == "13" ]]; then
         [[ "${STABLE_ONLY:-1}" == "1" ]] && echo "" || echo "14"
+        return
+    fi
+    if [[ "$version" == "14" ]]; then
+        [[ "${STABLE_ONLY:-1}" == "1" ]] && echo "" || echo "sid"
         return
     fi
     echo "$nxt"
@@ -131,6 +147,10 @@ get_current_version() {
                 raw_alpine=$(grep "^VERSION_ID=" /etc/os-release 2>/dev/null \
                     | head -n 1 | cut -d'=' -f2 | tr -d '"'\''[:space:]' || true)
             fi
+            if [[ "$raw_alpine" == *"_alpha"* || "$raw_alpine" == *"_beta"* || "$raw_alpine" == *"_git"* || "$raw_alpine" == "edge" ]]; then
+                echo "edge"
+                return 0
+            fi
             if [[ "$raw_alpine" =~ ^([0-9]+\.[0-9]+) ]]; then
                 echo "${BASH_REMATCH[1]}"
                 return 0
@@ -161,7 +181,7 @@ get_current_version() {
             | head -n 1 | cut -d'=' -f2 | tr -d '"'\''[:space:]' || true)
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]] \
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
        && [[ -f /etc/debian_version ]]; then
         local dv
         dv=$(cat /etc/debian_version 2>/dev/null || true)
@@ -173,17 +193,29 @@ get_current_version() {
             12.*|bookworm*) version_id="12" ;;
             13.*|trixie*)   version_id="13" ;;
             14.*|forky*)    version_id="14" ;;
+            *sid*|unstable) version_id="sid" ;;
         esac
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]] \
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
+       && [[ -f /etc/os-release ]]; then
+        local vc
+        vc=$(grep "^VERSION_CODENAME=" /etc/os-release 2>/dev/null \
+            | head -n 1 | cut -d'=' -f2 | tr -d '"'\''[:space:]' || true)
+        case "$vc" in
+            forky) version_id="14" ;;
+            sid)   version_id="sid" ;;
+        esac
+    fi
+
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
        && command -v lsb_release >/dev/null 2>&1; then
         local lv
         lv=$(lsb_release -rs 2>/dev/null | cut -d. -f1 || true)
         [[ "$lv" =~ ^[0-9]+$ ]] && version_id="$lv"
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]] \
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
        && command -v apt-cache >/dev/null 2>&1; then
         local ap
         ap=$(apt-cache policy base-files 2>/dev/null | head -20 || true)
@@ -194,10 +226,11 @@ get_current_version() {
         elif grep -q "jessie"   <<<"$ap"; then version_id="8"
         elif grep -q "trixie"   <<<"$ap"; then version_id="13"
         elif grep -q "forky"    <<<"$ap"; then version_id="14"
+        elif grep -q "unstable" <<<"$ap"; then version_id="sid"
         fi
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]]; then
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]]; then
         log_error "无法确定 Debian 版本"
         echo ""
         return 1

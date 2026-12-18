@@ -76,7 +76,7 @@ main() {
             --require-confirm) export REQUIRE_CONFIRM=1; shift ;;
             --auto-reboot)     export AUTO_REBOOT=1; shift ;;
             --stable-only)     export STABLE_ONLY=1; shift ;;
-            --allow-testing)   export STABLE_ONLY=0; shift ;;
+            --allow-testing|--allow-beta) export STABLE_ONLY=0; shift ;;
             --ipv4)            export IP_VERSION="4"; shift ;;
             --ipv6)            export IP_VERSION="6"; shift ;;
             --no-color)        export NO_COLOR_FLAG=1; shift ;;
@@ -119,6 +119,10 @@ main() {
     if [[ "$mode" == "menu" ]]; then
         mode=$(show_interactive_menu)
         [[ "$mode" == "exit" ]] && return 0
+        if [[ "$mode" == "upgrade-beta" ]]; then
+            export STABLE_ONLY=0
+            mode="upgrade"
+        fi
     fi
 
     if [[ "$mode" == "dry-run" ]]; then

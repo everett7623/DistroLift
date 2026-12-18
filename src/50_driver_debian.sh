@@ -6,12 +6,29 @@ render_debian_sources() {
     local nxt_name="$2"
     local fmt="${3:-list}"
     local sec_suffix="-security"
-    (( nxt < 11 )) && sec_suffix="/updates"
+    if [[ "$nxt" =~ ^[0-9]+$ ]] && (( nxt < 11 )); then
+        sec_suffix="/updates"
+    fi
     local nff=""
-    (( nxt >= 12 )) && nff=" non-free-firmware"
+    if [[ "$nxt" == "sid" ]] || { [[ "$nxt" =~ ^[0-9]+$ ]] && (( nxt >= 12 )); }; then
+        nff=" non-free-firmware"
+    fi
     local components="main contrib non-free${nff}"
 
     if [[ "$fmt" == "deb822" ]]; then
+        if [[ "$nxt_name" == "sid" ]]; then
+            # Debian sid (unstable) 只有主仓库，不存在 sid-security / sid-updates
+            cat << EOF
+# Debian sid (unstable) - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
+Types: deb
+URIs: ${MIRROR_BASE}
+Suites: sid
+Components: ${components}
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+            return
+        fi
+
         local suites="${nxt_name}"
         # testing (如 forky) 在部分镜像缺少 -updates 套组，避免 404
         [[ "$nxt_name" != "forky" ]] && suites="${nxt_name} ${nxt_name}-updates"
@@ -30,6 +47,14 @@ Components: ${components}
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
     else
+        if [[ "$nxt_name" == "sid" ]]; then
+            cat << EOF
+# Debian sid (unstable) - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
+deb ${MIRROR_BASE} sid ${components}
+EOF
+            return
+        fi
+
         cat << EOF
 # Debian ${nxt} (${nxt_name}) - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
 deb ${MIRROR_BASE} ${nxt_name} ${components}
@@ -81,12 +106,14 @@ check_upgrade_debian() {
     ui_badge INFO "当前版本" "Debian $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
-        if (( cur < 11 )); then
+        if [[ "$cur" =~ ^[0-9]+$ ]] && (( cur < 11 )); then
             ui_badge WARN "升级状态" "已归档，不属于统一主脚本范围（见 scripts/README.md）"
+        elif [[ "$cur_stat" == "unstable" ]]; then
+            ui_badge INFO "升级状态" "当前为滚动开发分支 Debian sid (unstable)，已是最高分支"
         elif [[ "$cur_stat" == "testing" ]]; then
-            ui_badge INFO "升级状态" "当前为测试版本，暂无后续可升级版本"
+            ui_badge INFO "升级状态" "当前为测试版本（可用 --allow-beta 升至 Debian sid unstable）"
         else
-            ui_badge OK "升级状态" "已是最新稳定版本（可用 --allow-testing 升至 Debian 14 forky）"
+            ui_badge OK "升级状态" "已是最新稳定版本（可用 --allow-beta 升至 Debian 14 forky）"
         fi
     else
         nxt_info=$(get_version_info "$nxt" "debian")
@@ -152,7 +179,7 @@ main_upgrade() {
         log_error "无法检测当前版本，退出"
         exit 1
     fi
-    if (( cur < 11 )); then
+    if [[ "$cur" =~ ^[0-9]+$ ]] && (( cur < 11 )); then
         log_error "Debian $cur 已进入归档范围，统一主脚本不再自动升级该版本"
         log_error "请阅读 scripts/README.md 和对应 Debian Release Notes，制定分阶段迁移方案"
         exit 1
@@ -166,11 +193,14 @@ main_upgrade() {
     log_info "${PROJECT_NAME} v${SCRIPT_VERSION} | 当前: Debian $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
-        if [[ "$cur_stat" == "testing" ]]; then
-            log_success "当前已在测试版本 Debian $cur ($cur_name)，暂无后续目标版本"
+        if [[ "$cur_stat" == "unstable" ]]; then
+            log_success "当前已在滚动开发分支 Debian sid (unstable)，请通过 apt-get dist-upgrade 保持滚动更新"
+        elif [[ "$cur_stat" == "testing" ]]; then
+            log_success "当前已在测试版本 Debian $cur ($cur_name)"
+            log_info "提示: 如需升至 sid 滚动版，可使用 --allow-beta / --allow-testing"
         else
             log_success "已是最新稳定版本 Debian $cur"
-            log_info "提示: 可用 --allow-testing 升级到 Debian 14 (forky) [testing]"
+            log_info "提示: 可用 --allow-beta / --allow-testing 升级到 Debian 14 (forky) [testing]"
         fi
         exit 0
     fi

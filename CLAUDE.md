@@ -5,8 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Current Project State
 
 - Project display name: DistroLift.
-- Current production script: `distro_upgrade.sh` v4.0.0 (`SCRIPT_DATE=2026-12-18`), assembled from modular `src/*.sh` sources via `make build` (`tools/build.sh`).
-- Production scope: Debian 11 -> 12 -> 13, Ubuntu LTS 20.04 -> 22.04 -> 24.04 -> 26.04 (`resolute`), Alpine Linux 3.19 -> 3.23, and Rocky/AlmaLinux 8 -> 9 -> 10 (ELevate/Leapp offline upgrade only).
+- Current production script: `distro_upgrade.sh` v4.1.0 (`SCRIPT_DATE=2026-12-19`), assembled from modular `src/*.sh` sources via `make build` (`tools/build.sh`).
+- Production scope: Debian 11 -> 12 -> 13 (+ 14 Forky / `sid`), Ubuntu LTS 20.04 -> 26.04 (+ interim/beta 24.10..27.04), Alpine Linux 3.19 -> 3.25 (+ `edge`), and Rocky/AlmaLinux 8 -> 9 -> 10 (ELevate/Leapp offline upgrade only). Non-stable/beta paths are gated by `--allow-testing` / `--allow-beta` with second `YES` confirmation.
 - Stable adjacent upgrades are automation-first and continue by default; use `--require-confirm` to restore manual confirmation.
 - Debian 13 -> 14 remains gated by `--allow-testing` and requires explicit `YES` confirmation unless forced.
 - `--auto-reboot` is opt-in only. Successful upgrades do not reboot automatically by default.

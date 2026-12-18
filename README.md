@@ -4,12 +4,12 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/everett7623/DistroLift/actions/workflows/ci.yml/badge.svg)](https://github.com/everett7623/DistroLift/actions/workflows/ci.yml)
-[![Debian](https://img.shields.io/badge/Debian-11--13-red.svg)](https://www.debian.org/)
-[![Ubuntu](https://img.shields.io/badge/Ubuntu-LTS-orange.svg)](https://ubuntu.com/)
-[![Alpine](https://img.shields.io/badge/Alpine-3.19--3.23-0D597F.svg)](https://alpinelinux.org/)
+[![Debian](https://img.shields.io/badge/Debian-11--14%2Fsid-red.svg)](https://www.debian.org/)
+[![Ubuntu](https://img.shields.io/badge/Ubuntu-20.04--27.04-orange.svg)](https://ubuntu.com/)
+[![Alpine](https://img.shields.io/badge/Alpine-3.19--3.25%2Fedge-0D597F.svg)](https://alpinelinux.org/)
 [![EL](https://img.shields.io/badge/Rocky%2FAlma-8--10-10B981.svg)](https://rockylinux.org/)
 [![Bash](https://img.shields.io/badge/Language-Bash-green.svg)](https://www.gnu.org/software/bash/)
-[![Version](https://img.shields.io/badge/Version-4.0.0-brightgreen.svg)](https://github.com/everett7623/DistroLift/releases)
+[![Version](https://img.shields.io/badge/Version-4.1.0-brightgreen.svg)](https://github.com/everett7623/DistroLift/releases)
 
 **DistroLift** 是面向 Debian、Ubuntu LTS、Alpine Linux 与 Rocky / AlmaLinux 的多发行版自动化升级脚本，支持从旧版本安全逐级升级到最新受支持版本。针对 VPS / NAT VPS 与容器环境深度优化，失败时会停止流程、保留日志并给出修复方向。
 
@@ -44,11 +44,14 @@
 | Debian 10 (Buster) | Debian 11 (Bullseye) | 📚 历史脚本 | ⚠️ 谨慎 | 仅供迁移研究，不属于主脚本支持范围 |
 | Debian 11 (Bullseye) | Debian 12 (Bookworm) | ✅ 支持 | 🔒 稳定 | 主脚本支持 |
 | Debian 12 (Bookworm) | Debian 13 (Trixie) | ✅ 支持 | 🔒 稳定 | **当前推荐**，直接升级无需额外参数 |
-| Debian 13 (Trixie) | Debian 14 (Forky) | ⚠️ 实验性 | 🧪 谨慎 | 需 `--allow-testing`，不建议生产环境 |
-| Ubuntu 20.04 (Focal) | Ubuntu 22.04 (Jammy) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级 |
-| Ubuntu 22.04 (Jammy) | Ubuntu 24.04 (Noble) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级（支持原生 Deb822 `.sources`） |
-| Ubuntu 24.04 (Noble) | Ubuntu 26.04 (Resolute) | ✅ 支持 | 🔒 稳定 | 仅支持 LTS 相邻升级（支持原生 Deb822 `.sources`） |
-| Alpine Linux 3.19–3.22 | 3.20–3.23 | ✅ 支持 | 🔒 稳定 | 轻量 NAT VPS / 容器友好（`apk upgrade --available`） |
+| Debian 13 (Trixie) | Debian 14 (Forky) | ⚠️ 实验性 | 🧪 谨慎 | 需 `--allow-beta` / `--allow-testing`，不建议生产环境 |
+| Debian 14 (Forky) | Debian sid (Unstable) | ⚠️ 滚动开发 | 🧪 高风险 | 需 `--allow-beta` / `--allow-testing`，仅测试/尝鲜 |
+| Ubuntu 20.04 (Focal) | Ubuntu 22.04 (Jammy) | ✅ 支持 | 🔒 稳定 | LTS 相邻升级 |
+| Ubuntu 22.04 (Jammy) | Ubuntu 24.04 (Noble) | ✅ 支持 | 🔒 稳定 | LTS 相邻升级（支持原生 Deb822 `.sources`） |
+| Ubuntu 24.04 (Noble) | Ubuntu 26.04 (Resolute) | ✅ 支持 | 🔒 稳定 | LTS 相邻升级（支持原生 Deb822 `.sources`） |
+| Ubuntu 24.10–26.04 | 25.04–26.10 (Stonking) → 27.04 (Tenacious) | ⚠️ 过渡/Beta | 🧪 谨慎 | 需 `--allow-beta` / `--allow-testing`，默认锁定 LTS |
+| Alpine Linux 3.19–3.24 | 3.20–3.25 | ✅ 支持 | 🔒 稳定 | 轻量 NAT VPS / 容器友好（`apk upgrade --available`） |
+| Alpine Linux 3.25 | Alpine edge | ⚠️ 滚动 Beta | 🧪 谨慎 | 需 `--allow-beta` / `--allow-testing` |
 | Rocky / AlmaLinux 8–9 | 9–10 | ✅ 支持 | 🔒 离线编排 | 严格基于官方 ELevate / Leapp，绝不裸跑 `dnf distro-sync` |
 
 > **建议：** 生产系统请升级到 Debian 13 (Trixie)，这是当前稳定版。Debian 8-10 已进入归档范围，镜像、签名和中间升级要求复杂，请先阅读 [历史脚本说明](scripts/README.md) 及 Debian 官方 Release Notes。
@@ -127,8 +130,8 @@ sudo bash distro_upgrade.sh --help
 | `--force` | 跳过全部交互确认（含 testing，慎用） |
 | `--require-confirm` | 稳定版升级也要求人工确认 |
 | `--auto-reboot` | 升级成功后自动重启（需提前确认控制台可用） |
-| `--stable-only` | 仅升级到稳定版（默认，推荐） |
-| `--allow-testing` | 允许 Debian 13 升级到 Debian 14 Forky（testing，仅 Debian） |
+| `--stable-only` | 仅升级到稳定版/LTS（默认，推荐） |
+| `--allow-testing` / `--allow-beta` | 启用测试/Beta/新版本通道（Debian 14/sid、Ubuntu 26.10/27.04、Alpine edge，需二次 `YES` 确认） |
 | `--mirror <cn\|tuna\|ustc\|auto>` | 指定镜像源或自动测速选优（同时支持 `--mirror=auto`） |
 | `--sources-format <auto\|list\|deb822>` | 指定 APT 源格式；`auto` 下 Debian 13+ / Ubuntu 24.04+ 优先原生 Deb822 |
 | `--ipv4` / `--ipv6` | 强制使用 IPv4 或 IPv6 下载与更新 |
@@ -511,7 +514,7 @@ systemctl status networking systemd-networkd NetworkManager
 
 ## 📚 版本与进度
 
-- 当前脚本版本：**v4.0.0**（2026-12-18）
+- 当前脚本版本：**v4.1.0**（2026-12-19）
 - 当前生产入口：`distro_upgrade.sh`（由 `src/*.sh` 经 `tools/build.sh` 构建生成单文件）
-- 当前维护范围：Debian 11 → 12 → 13、Ubuntu LTS 20.04 → 22.04 → 24.04 → 26.04、Alpine Linux 3.19 → 3.23、Rocky / AlmaLinux 8 → 9 → 10（ELevate/Leapp）
+- 当前维护范围：稳定通道（Debian 11–13、Ubuntu LTS 20.04–26.04、Alpine 3.19–3.25、Rocky/Alma 8–10）+ Beta/测试通道（Debian 14 Forky / sid、Ubuntu 24.10–26.10 / 27.04 Beta、Alpine edge）
 - 完整版本历史统一记录在 [CHANGELOG.md](CHANGELOG.md)

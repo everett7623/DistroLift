@@ -40,12 +40,12 @@ grep -q 'DistroLift' <<<"$help_output" || fail "help misses project name"
 [[ "$compat_help_output" == "$help_output" ]] || fail "compatibility wrapper does not forward help"
 grep -q 'exec bash .*distro_upgrade.sh' "$COMPAT_SCRIPT" \
     || fail "compatibility wrapper depends on the main script executable bit"
-for option in --stable-only --allow-testing --preflight --dry-run --menu --cleanup \
+for option in --stable-only --allow-testing --allow-beta --preflight --dry-run --menu --cleanup \
     --self-update --report --require-confirm --auto-reboot --yes --ipv4 --ipv6 \
     --no-color --sources-format; do
     grep -q -- "$option" <<<"$help_output" || fail "help misses $option"
 done
-grep -q 'Ubuntu LTS' <<<"$help_output" || fail "help misses Ubuntu LTS path"
+grep -q 'Ubuntu' <<<"$help_output" || fail "help misses Ubuntu path"
 grep -q 'Alpine Linux' <<<"$help_output" || fail "help misses Alpine path"
 grep -q 'Rocky / Alma' <<<"$help_output" || fail "help misses Rocky/Alma path"
 
@@ -339,13 +339,13 @@ kernel_probe="$(
 [[ "$kernel_probe" == "linux-image-6.8.0-40-generic linux-image-unsigned-6.8.0-39-generic" ]] \
     || fail "get_old_kernels removed metapackages or kept wrong images: $kernel_probe"
 
-# Behavioral test: --check accurately reports non-LTS Ubuntu and Debian testing releases.
-ubuntu_non_lts_check="$(
+# Behavioral test: --check accurately reports unsupported/interim Ubuntu and Debian testing releases.
+ubuntu_unsupported_check="$(
     SCRIPT_PATH="$SCRIPT" bash -c '
         source "$SCRIPT_PATH"
         trap - EXIT
         get_os_id() { echo "ubuntu"; }
-        get_current_version() { echo "25.04"; }
+        get_current_version() { echo "23.10"; }
         detect_boot_mode() { echo "uefi"; }
         detect_boot_disk() { echo "/dev/vda"; }
         has_separate_boot_mount() { return 1; }
@@ -357,10 +357,10 @@ ubuntu_non_lts_check="$(
         check_upgrade
     '
 )"
-grep -q '不在支持列表' <<<"$ubuntu_non_lts_check" \
-    || fail "non-LTS Ubuntu check should report unsupported version"
-grep -q '已是最新支持的 LTS 版本' <<<"$ubuntu_non_lts_check" \
-    && fail "non-LTS Ubuntu check falsely claimed latest supported LTS"
+grep -q '不在支持列表' <<<"$ubuntu_unsupported_check" \
+    || fail "unsupported Ubuntu check should report unsupported version"
+grep -q '已是最新支持的 LTS 版本' <<<"$ubuntu_unsupported_check" \
+    && fail "unsupported Ubuntu check falsely claimed latest supported LTS"
 
 debian_testing_check="$(
     SCRIPT_PATH="$SCRIPT" bash -c '

@@ -4,25 +4,21 @@
 # 脚本名称: distro_upgrade.sh (由 src/*.sh 通过 tools/build.sh 构建生成)
 # 描    述: 多发行版 VPS 自动逐级升级工具
 #           生产支持:
-#             - Debian 11 → 12 → 13 (及 14 Forky testing 实验路径)
-#             - Ubuntu LTS 20.04 → 22.04 → 24.04 → 26.04 (Resolute)
-#             - Alpine Linux 3.19 → 3.20 → 3.21 → 3.22 → 3.23
+#             - Debian 11 → 12 → 13 (stable) | 14 (Forky testing) → sid (unstable)
+#             - Ubuntu LTS 20.04 → 22.04 → 24.04 → 26.04 | Interim/Beta 24.10~26.10 → 27.04
+#             - Alpine Linux 3.19 → 3.25 (stable) | edge (rolling beta)
 #             - Rocky Linux / AlmaLinux 8 → 9 → 10 (ELevate / Leapp 离线升级编排)
 #           适用于 VPS、NAT VPS、容器、物理机、虚拟机等主流 Linux 环境
 # =============================================================================
 # 版本历史摘要 (完整变更见 CHANGELOG.md):
 #   v1.0–v3.6  Debian 基础逐级升级、镜像源、VPS 兼容与预检体系
 #   v3.7–v3.8  Ubuntu LTS 完整支持、低内存临时 Swap、受控 GRUB 写入、双源固定标签自更新
-#   v4.0.0 2026-12-18  模块化架构重构与多系统全面升级
-#                     - 源码拆分为 src/*.sh 并通过 tools/build.sh 构建单文件分发产物
-#                     - 统一 APT 共享引擎消除 Debian/Ubuntu 重复编排，增加预下载解耦 (--download-only)
-#                     - 补齐 needrestart/ucf/apt-listchanges 抑制、sudo 保活、C.UTF-8、/etc/netplan 备份
-#                     - 支持 Debian 13+ / Ubuntu 24.04+ 原生 Deb822 .sources (Signed-By)
-#                     - 支持容器/Btrfs/ZFS 智能 Swap 处理、非 GRUB 引导器识别、UEFI --no-nvram 回退
-#                     - 新增 /usr-merge、apt-mark hold/pin、systemd-resolved、SSH/tmux 防呆与重启状态追踪
-#                     - 新增 --dry-run、--ipv4/--ipv6、--mirror auto / --mirror=val、--yes、--no-color、--menu、--report
-#                     - 新增 Alpine Linux (apk) 与 Rocky/AlmaLinux (ELevate/Leapp) 多系统驱动
-#                     - 终端 UI 全面升级：自适应宽度左引导线排版、阶段计时、仪表盘预检与升级总结卡片
+#   v4.0.0 2026-12-18  模块化架构重构、多系统驱动、Deb822、预下载解耦与现代终端 UI
+#   v4.1.0 2026-12-19  补齐最新发行版与全系 Beta / Testing 通道
+#                     - 新增 --allow-beta 别名（等价 --allow-testing），第一屏与 --menu 显式展示 Beta/测试路径
+#                     - Debian 新增 14 (Forky) → sid (unstable) 通道，正确省略 sid 不存在的 security/updates 套组
+#                     - Ubuntu 新增 24.10~26.10 (interim) 与 27.04 (Tenacious beta) 通道（默认仍锁定 LTS）
+#                     - Alpine 稳定版补齐至最新 3.24 / 3.25，新增 3.25 → edge 滚动通道
 # =============================================================================
 # 使用方法:
 #   sudo bash distro_upgrade.sh                  # 正常升级（稳定版，默认）
@@ -42,9 +38,9 @@ set -Ee -o pipefail
 # ── 脚本元信息 ────────────────────────────────────────────────────────────────
 PROJECT_NAME="DistroLift"
 PROJECT_SUBTITLE="多发行版 VPS 自动逐级升级工具"
-SCRIPT_VERSION="4.0.0"
+SCRIPT_VERSION="4.1.0"
 SCRIPT_NAME="distro_upgrade.sh"
-SCRIPT_DATE="2026-12-18"
+SCRIPT_DATE="2026-12-19"
 SCRIPT_REPO="https://raw.githubusercontent.com/everett7623/DistroLift/main/distro_upgrade.sh"
 SCRIPT_REPO_CDN="https://cdn.jsdelivr.net/gh/everett7623/DistroLift@main/distro_upgrade.sh"
 
@@ -107,31 +103,46 @@ MAX_TEMP_SWAP_MB="${MAX_TEMP_SWAP_MB:-2048}"
 declare -A DEBIAN_CODENAME=(
     [8]="jessie"    [9]="stretch"   [10]="buster"
     [11]="bullseye" [12]="bookworm" [13]="trixie"   [14]="forky"
+    [sid]="sid"
 )
 declare -A DEBIAN_STATUS=(
     [8]="archived"      [9]="archived"      [10]="archived"
     [11]="oldoldstable" [12]="oldstable"    [13]="stable"       [14]="testing"
+    [sid]="unstable"
 )
 declare -A DEBIAN_NEXT=(
     [8]="9"  [9]="10"  [10]="11"  [11]="12"  [12]="13"
 )
 
 declare -A UBUNTU_CODENAME=(
-    [20.04]="focal" [22.04]="jammy" [24.04]="noble" [26.04]="resolute"
+    [20.04]="focal"     [22.04]="jammy"     [24.04]="noble"
+    [24.10]="oracular"  [25.04]="plucky"    [25.10]="questing"
+    [26.04]="resolute"  [26.10]="stonking"  [27.04]="tenacious"
 )
 declare -A UBUNTU_STATUS=(
-    [20.04]="oldlts" [22.04]="oldlts" [24.04]="lts" [26.04]="lts"
+    [20.04]="oldlts"    [22.04]="oldlts"    [24.04]="lts"
+    [24.10]="interim"   [25.04]="interim"   [25.10]="interim"
+    [26.04]="lts"       [26.10]="interim"   [27.04]="beta"
 )
+# 默认稳定通道仅走 LTS 相邻升级
 declare -A UBUNTU_NEXT=(
     [20.04]="22.04" [22.04]="24.04" [24.04]="26.04"
 )
+# 启用 --allow-testing / --allow-beta 后支持的过渡版与开发/Beta 升级路径
+declare -A UBUNTU_BETA_NEXT=(
+    [20.04]="22.04" [22.04]="24.04" [24.04]="26.04"
+    [24.10]="25.04" [25.04]="25.10" [25.10]="26.04"
+    [26.04]="26.10" [26.10]="27.04"
+)
 
 declare -A ALPINE_STATUS=(
-    [3.18]="eol" [3.19]="oldstable" [3.20]="oldstable"
-    [3.21]="stable" [3.22]="stable" [3.23]="stable"
+    [3.18]="eol"       [3.19]="oldstable" [3.20]="oldstable"
+    [3.21]="oldstable" [3.22]="oldstable" [3.23]="oldstable"
+    [3.24]="oldstable" [3.25]="stable"    [edge]="beta"
 )
 declare -A ALPINE_NEXT=(
-    [3.19]="3.20" [3.20]="3.21" [3.21]="3.22" [3.22]="3.23"
+    [3.19]="3.20" [3.20]="3.21" [3.21]="3.22"
+    [3.22]="3.23" [3.23]="3.24" [3.24]="3.25"
 )
 
 declare -A EL_STATUS=(

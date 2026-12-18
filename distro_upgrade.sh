@@ -4,25 +4,21 @@
 # 脚本名称: distro_upgrade.sh (由 src/*.sh 通过 tools/build.sh 构建生成)
 # 描    述: 多发行版 VPS 自动逐级升级工具
 #           生产支持:
-#             - Debian 11 → 12 → 13 (及 14 Forky testing 实验路径)
-#             - Ubuntu LTS 20.04 → 22.04 → 24.04 → 26.04 (Resolute)
-#             - Alpine Linux 3.19 → 3.20 → 3.21 → 3.22 → 3.23
+#             - Debian 11 → 12 → 13 (stable) | 14 (Forky testing) → sid (unstable)
+#             - Ubuntu LTS 20.04 → 22.04 → 24.04 → 26.04 | Interim/Beta 24.10~26.10 → 27.04
+#             - Alpine Linux 3.19 → 3.25 (stable) | edge (rolling beta)
 #             - Rocky Linux / AlmaLinux 8 → 9 → 10 (ELevate / Leapp 离线升级编排)
 #           适用于 VPS、NAT VPS、容器、物理机、虚拟机等主流 Linux 环境
 # =============================================================================
 # 版本历史摘要 (完整变更见 CHANGELOG.md):
 #   v1.0–v3.6  Debian 基础逐级升级、镜像源、VPS 兼容与预检体系
 #   v3.7–v3.8  Ubuntu LTS 完整支持、低内存临时 Swap、受控 GRUB 写入、双源固定标签自更新
-#   v4.0.0 2026-12-18  模块化架构重构与多系统全面升级
-#                     - 源码拆分为 src/*.sh 并通过 tools/build.sh 构建单文件分发产物
-#                     - 统一 APT 共享引擎消除 Debian/Ubuntu 重复编排，增加预下载解耦 (--download-only)
-#                     - 补齐 needrestart/ucf/apt-listchanges 抑制、sudo 保活、C.UTF-8、/etc/netplan 备份
-#                     - 支持 Debian 13+ / Ubuntu 24.04+ 原生 Deb822 .sources (Signed-By)
-#                     - 支持容器/Btrfs/ZFS 智能 Swap 处理、非 GRUB 引导器识别、UEFI --no-nvram 回退
-#                     - 新增 /usr-merge、apt-mark hold/pin、systemd-resolved、SSH/tmux 防呆与重启状态追踪
-#                     - 新增 --dry-run、--ipv4/--ipv6、--mirror auto / --mirror=val、--yes、--no-color、--menu、--report
-#                     - 新增 Alpine Linux (apk) 与 Rocky/AlmaLinux (ELevate/Leapp) 多系统驱动
-#                     - 终端 UI 全面升级：自适应宽度左引导线排版、阶段计时、仪表盘预检与升级总结卡片
+#   v4.0.0 2026-12-18  模块化架构重构、多系统驱动、Deb822、预下载解耦与现代终端 UI
+#   v4.1.0 2026-12-19  补齐最新发行版与全系 Beta / Testing 通道
+#                     - 新增 --allow-beta 别名（等价 --allow-testing），第一屏与 --menu 显式展示 Beta/测试路径
+#                     - Debian 新增 14 (Forky) → sid (unstable) 通道，正确省略 sid 不存在的 security/updates 套组
+#                     - Ubuntu 新增 24.10~26.10 (interim) 与 27.04 (Tenacious beta) 通道（默认仍锁定 LTS）
+#                     - Alpine 稳定版补齐至最新 3.24 / 3.25，新增 3.25 → edge 滚动通道
 # =============================================================================
 # 使用方法:
 #   sudo bash distro_upgrade.sh                  # 正常升级（稳定版，默认）
@@ -42,9 +38,9 @@ set -Ee -o pipefail
 # ── 脚本元信息 ────────────────────────────────────────────────────────────────
 PROJECT_NAME="DistroLift"
 PROJECT_SUBTITLE="多发行版 VPS 自动逐级升级工具"
-SCRIPT_VERSION="4.0.0"
+SCRIPT_VERSION="4.1.0"
 SCRIPT_NAME="distro_upgrade.sh"
-SCRIPT_DATE="2026-12-18"
+SCRIPT_DATE="2026-12-19"
 SCRIPT_REPO="https://raw.githubusercontent.com/everett7623/DistroLift/main/distro_upgrade.sh"
 SCRIPT_REPO_CDN="https://cdn.jsdelivr.net/gh/everett7623/DistroLift@main/distro_upgrade.sh"
 
@@ -107,31 +103,46 @@ MAX_TEMP_SWAP_MB="${MAX_TEMP_SWAP_MB:-2048}"
 declare -A DEBIAN_CODENAME=(
     [8]="jessie"    [9]="stretch"   [10]="buster"
     [11]="bullseye" [12]="bookworm" [13]="trixie"   [14]="forky"
+    [sid]="sid"
 )
 declare -A DEBIAN_STATUS=(
     [8]="archived"      [9]="archived"      [10]="archived"
     [11]="oldoldstable" [12]="oldstable"    [13]="stable"       [14]="testing"
+    [sid]="unstable"
 )
 declare -A DEBIAN_NEXT=(
     [8]="9"  [9]="10"  [10]="11"  [11]="12"  [12]="13"
 )
 
 declare -A UBUNTU_CODENAME=(
-    [20.04]="focal" [22.04]="jammy" [24.04]="noble" [26.04]="resolute"
+    [20.04]="focal"     [22.04]="jammy"     [24.04]="noble"
+    [24.10]="oracular"  [25.04]="plucky"    [25.10]="questing"
+    [26.04]="resolute"  [26.10]="stonking"  [27.04]="tenacious"
 )
 declare -A UBUNTU_STATUS=(
-    [20.04]="oldlts" [22.04]="oldlts" [24.04]="lts" [26.04]="lts"
+    [20.04]="oldlts"    [22.04]="oldlts"    [24.04]="lts"
+    [24.10]="interim"   [25.04]="interim"   [25.10]="interim"
+    [26.04]="lts"       [26.10]="interim"   [27.04]="beta"
 )
+# 默认稳定通道仅走 LTS 相邻升级
 declare -A UBUNTU_NEXT=(
     [20.04]="22.04" [22.04]="24.04" [24.04]="26.04"
 )
+# 启用 --allow-testing / --allow-beta 后支持的过渡版与开发/Beta 升级路径
+declare -A UBUNTU_BETA_NEXT=(
+    [20.04]="22.04" [22.04]="24.04" [24.04]="26.04"
+    [24.10]="25.04" [25.04]="25.10" [25.10]="26.04"
+    [26.04]="26.10" [26.10]="27.04"
+)
 
 declare -A ALPINE_STATUS=(
-    [3.18]="eol" [3.19]="oldstable" [3.20]="oldstable"
-    [3.21]="stable" [3.22]="stable" [3.23]="stable"
+    [3.18]="eol"       [3.19]="oldstable" [3.20]="oldstable"
+    [3.21]="oldstable" [3.22]="oldstable" [3.23]="oldstable"
+    [3.24]="oldstable" [3.25]="stable"    [edge]="beta"
 )
 declare -A ALPINE_NEXT=(
-    [3.19]="3.20" [3.20]="3.21" [3.21]="3.22" [3.22]="3.23"
+    [3.19]="3.20" [3.20]="3.21" [3.21]="3.22"
+    [3.22]="3.23" [3.23]="3.24" [3.24]="3.25"
 )
 
 declare -A EL_STATUS=(
@@ -341,7 +352,8 @@ show_project_intro_banner() {
     ui_hr "─"
     cat >&2 << EOF
 │ 项目主页: https://github.com/everett7623/DistroLift
-│ 支持系统: Debian 11/12/13 | Ubuntu LTS 20.04~26.04 | Alpine 3.19~3.23 | Rocky/Alma 8~10
+│ 稳定通道: Debian 11→13 | Ubuntu LTS 20.04→26.04 | Alpine 3.19→3.25 | Rocky/Alma 8→10
+│ 测试/Beta: Debian 14(Forky)/sid | Ubuntu 26.10/27.04(Beta) | Alpine edge（需 --allow-beta）
 │ 当前模式: ${mode}
 │ 执行计划: ${plan}
 │
@@ -362,6 +374,7 @@ show_project_intro_banner() {
 │ 提示:
 │   • 先做只读深度预检: sudo bash ${SCRIPT_NAME} --preflight
 │   • 模拟升级预览变更: sudo bash ${SCRIPT_NAME} --dry-run
+│   • 升至测试/Beta版: sudo bash ${SCRIPT_NAME} --allow-beta
 EOF
     ui_hr "═"
     printf '\n' >&2
@@ -418,7 +431,7 @@ show_initial_startup_banner() {
     if [[ "${DRY_RUN:-0}" == "1" ]]; then
         plan="模拟模式 (--dry-run)：仅检查和演练升级计划，不修改系统软件源与包"
     elif [[ "${STABLE_ONLY:-1}" == "0" ]]; then
-        plan="自动检测当前系统版本；Debian 允许 testing 路径（需二次确认）"
+        plan="自动检测当前系统版本；已启用测试/Beta通道（Debian 14/sid、Ubuntu 26.10/27.04、Alpine edge，需二次确认）"
     fi
 
     confirm_startup_risk "启动确认" "$plan"
@@ -477,8 +490,9 @@ ${PROJECT_NAME} v${SCRIPT_VERSION} (${SCRIPT_DATE}) — ${PROJECT_SUBTITLE}
   --force                   跳过全部交互确认（含 testing，慎用）
   --require-confirm         稳定版相邻升级也要求逐次人工确认
   --auto-reboot             升级成功后自动重启（需提前确认带外控制台）
-  --stable-only             仅升级到稳定版（Debian 默认，跳过 testing）
-  --allow-testing           允许 Debian 13 → 14 Forky（testing，仅 Debian）
+  --stable-only             仅升级到稳定版/LTS（默认，跳过测试与 Beta 版本）
+  --allow-testing           允许升级到测试/Beta/新版本通道（二次 YES 确认）
+  --allow-beta              --allow-testing 的别名，启用各发行版 Beta/新版本通道
   --mirror <name>           指定镜像源: cn|tuna|ustc|auto（也支持 --mirror=cn）
   --sources-format <fmt>    APT 源格式: auto|list|deb822（默认 auto）
   --ipv4 / --ipv6           强制使用 IPv4 或 IPv6 下载与更新
@@ -486,9 +500,11 @@ ${PROJECT_NAME} v${SCRIPT_VERSION} (${SCRIPT_DATE}) — ${PROJECT_SUBTITLE}
 
 支持的升级路径:
   • Debian      : 11 (Bullseye) → 12 (Bookworm) → 13 (Trixie) [stable]
-                                → 14 (Forky) [testing，需 --allow-testing]
-  • Ubuntu LTS  : 20.04 (Focal) → 22.04 (Jammy) → 24.04 (Noble) → 26.04 (Resolute)
-  • Alpine Linux: 3.19 → 3.20 → 3.21 → 3.22 → 3.23
+                  → 14 (Forky) [testing] → sid [unstable]（需 --allow-beta）
+  • Ubuntu      : LTS 20.04 (Focal) → 22.04 (Jammy) → 24.04 (Noble) → 26.04 (Resolute)
+                  过渡/Beta: 24.10~25.10 → 26.04 → 26.10 (Stonking) → 27.04 (Tenacious)（需 --allow-beta）
+  • Alpine Linux: 3.19 → 3.20 → 3.21 → 3.22 → 3.23 → 3.24 → 3.25 [stable]
+                  → edge [rolling beta]（需 --allow-beta）
   • Rocky / Alma: 8 → 9 → 10（通过官方 ELevate / Leapp 离线升级编排）
 
 常用示例:
@@ -510,30 +526,32 @@ show_interactive_menu() {
     fi
 
     ui_section "${PROJECT_NAME} v${SCRIPT_VERSION} 交互式菜单"
-    cat >&2 << 'EOF'
+  cat >&2 << 'EOF'
   1. 检查系统与可升级版本 (--check)
   2. 升级前深度预检 (--preflight)
   3. 模拟升级预览 (--dry-run)
-  4. 执行相邻版本升级
-  5. 升级后系统清理 (--cleanup)
-  6. 仅修复系统依赖与配置 (--fix-only)
-  7. 专项修复 GRUB 引导 (--fix-grub)
-  8. 生成脱敏诊断报告 (--report)
-  9. 检查并更新脚本 (--self-update)
+  4. 执行相邻稳定版升级 (--stable-only)
+  5. 升级到测试 / Beta 新版本 (--allow-beta)
+  6. 升级后系统清理 (--cleanup)
+  7. 仅修复系统依赖与配置 (--fix-only)
+  8. 专项修复 GRUB 引导 (--fix-grub)
+  9. 生成脱敏诊断报告 (--report)
+  10. 检查并更新脚本 (--self-update)
   0. 退出
 EOF
     ui_hr "─"
-    safe_read "请选择操作编号 [0-9]: " "0"
+    safe_read "请选择操作编号 [0-10]: " "0"
     case "$REPLY" in
-        1) echo "check" ;;
-        2) echo "preflight" ;;
-        3) echo "dry-run" ;;
-        4) echo "upgrade" ;;
-        5) echo "cleanup" ;;
-        6) echo "fix-only" ;;
-        7) echo "fix-grub" ;;
-        8) echo "report" ;;
-        9) echo "self-update" ;;
+        1)  echo "check" ;;
+        2)  echo "preflight" ;;
+        3)  echo "dry-run" ;;
+        4)  echo "upgrade" ;;
+        5)  echo "upgrade-beta" ;;
+        6)  echo "cleanup" ;;
+        7)  echo "fix-only" ;;
+        8)  echo "fix-grub" ;;
+        9)  echo "report" ;;
+        10) echo "self-update" ;;
         0|"") echo "exit" ;;
         *)
             log_error "无效编号: $REPLY"
@@ -596,7 +614,11 @@ get_version_info() {
             ;;
         alpine)
             status="${ALPINE_STATUS[$version]:-unsupported}"
-            echo "v${version}|${status}"
+            if [[ "$version" == "edge" ]]; then
+                echo "edge|${status}"
+            else
+                echo "v${version}|${status}"
+            fi
             return
             ;;
         rocky|almalinux)
@@ -618,10 +640,18 @@ get_next_version() {
 
     case "$os_id" in
         ubuntu)
-            echo "${UBUNTU_NEXT[$version]:-}"
+            if [[ "${STABLE_ONLY:-1}" == "0" ]]; then
+                echo "${UBUNTU_BETA_NEXT[$version]:-}"
+            else
+                echo "${UBUNTU_NEXT[$version]:-}"
+            fi
             return
             ;;
         alpine)
+            if [[ "$version" == "3.25" ]]; then
+                [[ "${STABLE_ONLY:-1}" == "1" ]] && echo "" || echo "edge"
+                return
+            fi
             echo "${ALPINE_NEXT[$version]:-}"
             return
             ;;
@@ -632,9 +662,13 @@ get_next_version() {
     esac
 
     local nxt="${DEBIAN_NEXT[$version]:-}"
-    # Debian 13 → 14 受 STABLE_ONLY 门控（14 为 testing）
+    # Debian 13 → 14 (testing) 与 14 → sid (unstable) 受 STABLE_ONLY 门控
     if [[ "$version" == "13" ]]; then
         [[ "${STABLE_ONLY:-1}" == "1" ]] && echo "" || echo "14"
+        return
+    fi
+    if [[ "$version" == "14" ]]; then
+        [[ "${STABLE_ONLY:-1}" == "1" ]] && echo "" || echo "sid"
         return
     fi
     echo "$nxt"
@@ -675,6 +709,10 @@ get_current_version() {
                 raw_alpine=$(grep "^VERSION_ID=" /etc/os-release 2>/dev/null \
                     | head -n 1 | cut -d'=' -f2 | tr -d '"'\''[:space:]' || true)
             fi
+            if [[ "$raw_alpine" == *"_alpha"* || "$raw_alpine" == *"_beta"* || "$raw_alpine" == *"_git"* || "$raw_alpine" == "edge" ]]; then
+                echo "edge"
+                return 0
+            fi
             if [[ "$raw_alpine" =~ ^([0-9]+\.[0-9]+) ]]; then
                 echo "${BASH_REMATCH[1]}"
                 return 0
@@ -705,7 +743,7 @@ get_current_version() {
             | head -n 1 | cut -d'=' -f2 | tr -d '"'\''[:space:]' || true)
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]] \
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
        && [[ -f /etc/debian_version ]]; then
         local dv
         dv=$(cat /etc/debian_version 2>/dev/null || true)
@@ -717,17 +755,29 @@ get_current_version() {
             12.*|bookworm*) version_id="12" ;;
             13.*|trixie*)   version_id="13" ;;
             14.*|forky*)    version_id="14" ;;
+            *sid*|unstable) version_id="sid" ;;
         esac
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]] \
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
+       && [[ -f /etc/os-release ]]; then
+        local vc
+        vc=$(grep "^VERSION_CODENAME=" /etc/os-release 2>/dev/null \
+            | head -n 1 | cut -d'=' -f2 | tr -d '"'\''[:space:]' || true)
+        case "$vc" in
+            forky) version_id="14" ;;
+            sid)   version_id="sid" ;;
+        esac
+    fi
+
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
        && command -v lsb_release >/dev/null 2>&1; then
         local lv
         lv=$(lsb_release -rs 2>/dev/null | cut -d. -f1 || true)
         [[ "$lv" =~ ^[0-9]+$ ]] && version_id="$lv"
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]] \
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]] \
        && command -v apt-cache >/dev/null 2>&1; then
         local ap
         ap=$(apt-cache policy base-files 2>/dev/null | head -20 || true)
@@ -738,10 +788,11 @@ get_current_version() {
         elif grep -q "jessie"   <<<"$ap"; then version_id="8"
         elif grep -q "trixie"   <<<"$ap"; then version_id="13"
         elif grep -q "forky"    <<<"$ap"; then version_id="14"
+        elif grep -q "unstable" <<<"$ap"; then version_id="sid"
         fi
     fi
 
-    if [[ -z "$version_id" || ! "$version_id" =~ ^[0-9]+$ ]]; then
+    if [[ -z "$version_id" || ! "$version_id" =~ ^([0-9]+|sid)$ ]]; then
         log_error "无法确定 Debian 版本"
         echo ""
         return 1
@@ -1856,8 +1907,10 @@ check_usrmerge_ready() {
     local os_id="$1"
     local target_ver="$2"
     [[ "$os_id" == "debian" ]] || return 0
-    [[ "$target_ver" =~ ^[0-9]+$ ]] || return 0
-    (( target_ver >= 13 )) || return 0
+    if [[ "$target_ver" != "sid" ]]; then
+        [[ "$target_ver" =~ ^[0-9]+$ ]] || return 0
+        (( target_ver >= 13 )) || return 0
+    fi
 
     if [[ ! -L /bin || ! -L /lib ]]; then
         log_error "目标为 Debian ${target_ver}，但当前系统尚未完成 /usr-merge（/bin 或 /lib 不是符号链接）"
@@ -2035,9 +2088,9 @@ resolve_sources_format() {
             return
             ;;
         auto|*)
-            if [[ "$os_id" == "debian" && "$target_ver" =~ ^[0-9]+$ ]] && (( target_ver >= 13 )) && [[ -r "$keyring_path" ]]; then
+            if [[ "$os_id" == "debian" && ( "$target_ver" == "sid" || ( "$target_ver" =~ ^[0-9]+$ && "$target_ver" -ge 13 ) ) && -r "$keyring_path" ]]; then
                 echo "deb822"
-            elif [[ "$os_id" == "ubuntu" && ( "$target_ver" == "24.04" || "$target_ver" == "26.04" ) && -r "$keyring_path" ]]; then
+            elif [[ "$os_id" == "ubuntu" && "$target_ver" =~ ^(24\.04|24\.10|25\.04|25\.10|26\.04|26\.10|27\.04)$ && -r "$keyring_path" ]]; then
                 echo "deb822"
             else
                 echo "list"
@@ -2252,10 +2305,10 @@ run_apt_upgrade_pipeline() {
     check_pending_reboot_state || exit 1
     show_startup_risk_banner "$distro" "$cur" "$nxt" "$nxt_name"
 
-    if [[ "$nxt_stat" =~ testing|unstable ]]; then
-        log_warning "目标为非稳定版本 ($nxt_stat)，不建议生产环境使用"
+    if [[ "$nxt_stat" =~ testing|unstable|beta|interim ]]; then
+        log_warning "目标为非稳定/测试/Beta 版本 ($nxt_stat)，不建议生产环境使用"
         if [[ "${FORCE:-0}" != "1" ]]; then
-            get_user_confirmation "输入 'YES' 确认升级到测试版，或回车取消: " \
+            get_user_confirmation "输入 'YES' 确认升级到 ${distro} ${nxt} (${nxt_name}) [$nxt_stat]，或回车取消: " \
                 || { log_info "已取消"; exit 0; }
         fi
     else
@@ -2554,12 +2607,29 @@ render_debian_sources() {
     local nxt_name="$2"
     local fmt="${3:-list}"
     local sec_suffix="-security"
-    (( nxt < 11 )) && sec_suffix="/updates"
+    if [[ "$nxt" =~ ^[0-9]+$ ]] && (( nxt < 11 )); then
+        sec_suffix="/updates"
+    fi
     local nff=""
-    (( nxt >= 12 )) && nff=" non-free-firmware"
+    if [[ "$nxt" == "sid" ]] || { [[ "$nxt" =~ ^[0-9]+$ ]] && (( nxt >= 12 )); }; then
+        nff=" non-free-firmware"
+    fi
     local components="main contrib non-free${nff}"
 
     if [[ "$fmt" == "deb822" ]]; then
+        if [[ "$nxt_name" == "sid" ]]; then
+            # Debian sid (unstable) 只有主仓库，不存在 sid-security / sid-updates
+            cat << EOF
+# Debian sid (unstable) - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
+Types: deb
+URIs: ${MIRROR_BASE}
+Suites: sid
+Components: ${components}
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+            return
+        fi
+
         local suites="${nxt_name}"
         # testing (如 forky) 在部分镜像缺少 -updates 套组，避免 404
         [[ "$nxt_name" != "forky" ]] && suites="${nxt_name} ${nxt_name}-updates"
@@ -2578,6 +2648,14 @@ Components: ${components}
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
     else
+        if [[ "$nxt_name" == "sid" ]]; then
+            cat << EOF
+# Debian sid (unstable) - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
+deb ${MIRROR_BASE} sid ${components}
+EOF
+            return
+        fi
+
         cat << EOF
 # Debian ${nxt} (${nxt_name}) - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
 deb ${MIRROR_BASE} ${nxt_name} ${components}
@@ -2629,12 +2707,14 @@ check_upgrade_debian() {
     ui_badge INFO "当前版本" "Debian $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
-        if (( cur < 11 )); then
+        if [[ "$cur" =~ ^[0-9]+$ ]] && (( cur < 11 )); then
             ui_badge WARN "升级状态" "已归档，不属于统一主脚本范围（见 scripts/README.md）"
+        elif [[ "$cur_stat" == "unstable" ]]; then
+            ui_badge INFO "升级状态" "当前为滚动开发分支 Debian sid (unstable)，已是最高分支"
         elif [[ "$cur_stat" == "testing" ]]; then
-            ui_badge INFO "升级状态" "当前为测试版本，暂无后续可升级版本"
+            ui_badge INFO "升级状态" "当前为测试版本（可用 --allow-beta 升至 Debian sid unstable）"
         else
-            ui_badge OK "升级状态" "已是最新稳定版本（可用 --allow-testing 升至 Debian 14 forky）"
+            ui_badge OK "升级状态" "已是最新稳定版本（可用 --allow-beta 升至 Debian 14 forky）"
         fi
     else
         nxt_info=$(get_version_info "$nxt" "debian")
@@ -2700,7 +2780,7 @@ main_upgrade() {
         log_error "无法检测当前版本，退出"
         exit 1
     fi
-    if (( cur < 11 )); then
+    if [[ "$cur" =~ ^[0-9]+$ ]] && (( cur < 11 )); then
         log_error "Debian $cur 已进入归档范围，统一主脚本不再自动升级该版本"
         log_error "请阅读 scripts/README.md 和对应 Debian Release Notes，制定分阶段迁移方案"
         exit 1
@@ -2714,11 +2794,14 @@ main_upgrade() {
     log_info "${PROJECT_NAME} v${SCRIPT_VERSION} | 当前: Debian $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
-        if [[ "$cur_stat" == "testing" ]]; then
-            log_success "当前已在测试版本 Debian $cur ($cur_name)，暂无后续目标版本"
+        if [[ "$cur_stat" == "unstable" ]]; then
+            log_success "当前已在滚动开发分支 Debian sid (unstable)，请通过 apt-get dist-upgrade 保持滚动更新"
+        elif [[ "$cur_stat" == "testing" ]]; then
+            log_success "当前已在测试版本 Debian $cur ($cur_name)"
+            log_info "提示: 如需升至 sid 滚动版，可使用 --allow-beta / --allow-testing"
         else
             log_success "已是最新稳定版本 Debian $cur"
-            log_info "提示: 可用 --allow-testing 升级到 Debian 14 (forky) [testing]"
+            log_info "提示: 可用 --allow-beta / --allow-testing 升级到 Debian 14 (forky) [testing]"
         fi
         exit 0
     fi
@@ -2868,20 +2951,28 @@ check_upgrade_ubuntu() {
     cur_stat=$(echo "$cur_info" | cut -d'|' -f2)
     nxt=$(get_next_version "$cur" "ubuntu")
 
-    ui_panel_title "Ubuntu LTS 升级状态检查仪表盘"
+    ui_panel_title "Ubuntu 升级状态检查仪表盘"
     ui_badge INFO "当前版本" "Ubuntu $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
         if [[ "$cur_stat" == "unsupported" ]]; then
-            ui_badge WARN "升级状态" "当前版本不在支持列表（仅支持 LTS: 20.04, 22.04, 24.04, 26.04）"
+            ui_badge WARN "升级状态" "当前版本不在支持列表（LTS: 20.04~26.04；Beta/过渡: 24.10~27.04）"
+        elif [[ "$cur_stat" == "beta" ]]; then
+            ui_badge INFO "升级状态" "当前已是最新开发/Beta 版本 (Ubuntu $cur $cur_name)"
+        elif [[ "$cur_stat" == "interim" ]]; then
+            ui_badge WARN "升级状态" "当前为非 LTS 过渡版，默认跳过；请使用 --allow-beta 升级到后续版本"
         else
-            ui_badge OK "升级状态" "已是最新支持的 LTS 版本"
+            ui_badge OK "升级状态" "已是最新支持的 LTS 版本（可用 --allow-beta 升至 26.10 stonking / 27.04 beta）"
         fi
     else
         nxt_info=$(get_version_info "$nxt" "ubuntu")
         nxt_name=$(echo "$nxt_info" | cut -d'|' -f1)
         nxt_stat=$(echo "$nxt_info" | cut -d'|' -f2)
-        ui_badge OK "可升级到" "Ubuntu $nxt ($nxt_name) [$nxt_stat]"
+        if [[ "$nxt_stat" =~ interim|beta ]]; then
+            ui_badge WARN "可升级到" "Ubuntu $nxt ($nxt_name) [$nxt_stat]（非 LTS / Beta 通道）"
+        else
+            ui_badge OK "可升级到" "Ubuntu $nxt ($nxt_name) [$nxt_stat]"
+        fi
     fi
 
     ui_badge INFO "运行环境" "$(detect_virt_type) | 启动: $(detect_boot_mode) | 引导盘: $(detect_boot_disk || echo '未检测到')"
@@ -2939,18 +3030,27 @@ ubuntu_upgrade() {
     fi
 
     if [[ -z "${UBUNTU_CODENAME[$version_id]:-}" ]]; then
-        log_error "不支持的 Ubuntu 版本: $version_id（仅支持 LTS: 20.04, 22.04, 24.04, 26.04）"
+        log_error "不支持的 Ubuntu 版本: $version_id（LTS: 20.04~26.04；过渡/Beta: 24.10~27.04）"
         exit 1
     fi
 
     local cur_codename="${UBUNTU_CODENAME[$version_id]}"
     local cur_stat="${UBUNTU_STATUS[$version_id]}"
-    local nxt_version="${UBUNTU_NEXT[$version_id]:-}"
+    local nxt_version
+    nxt_version=$(get_next_version "$version_id" "ubuntu")
 
     log_info "${PROJECT_NAME} v${SCRIPT_VERSION} | 当前: Ubuntu $version_id ($cur_codename) [$cur_stat]"
 
     if [[ -z "$nxt_version" ]]; then
-        log_success "已是最新支持的 LTS 版本 Ubuntu $version_id ($cur_codename)"
+        if [[ "$cur_stat" == "beta" ]]; then
+            log_success "当前已是最新开发/Beta 版本 Ubuntu $version_id ($cur_codename)"
+        elif [[ "$cur_stat" == "interim" ]]; then
+            log_warning "当前为非 LTS 过渡版本 Ubuntu $version_id ($cur_codename)"
+            log_info "提示: 默认稳定模式仅支持 LTS；如需继续升级请加 --allow-beta / --allow-testing"
+        else
+            log_success "已是最新支持的 LTS 版本 Ubuntu $version_id ($cur_codename)"
+            log_info "提示: 如需升至 Ubuntu 26.10 (stonking) / 27.04 (tenacious beta)，可使用 --allow-beta"
+        fi
         exit 0
     fi
 
@@ -2977,12 +3077,17 @@ get_alpine_mirror_base() {
 
 render_alpine_repositories() {
     local target_ver="$1"
-    local base
+    local base repo_branch
     base=$(get_alpine_mirror_base)
+    if [[ "$target_ver" == "edge" ]]; then
+        repo_branch="edge"
+    else
+        repo_branch="v${target_ver}"
+    fi
     cat << EOF
-# Alpine Linux v${target_ver} - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
-${base}/v${target_ver}/main
-${base}/v${target_ver}/community
+# Alpine Linux ${repo_branch} - 由 ${SCRIPT_NAME} v${SCRIPT_VERSION} 自动生成
+${base}/${repo_branch}/main
+${base}/${repo_branch}/community
 EOF
 }
 
@@ -2999,15 +3104,23 @@ check_upgrade_alpine() {
     nxt=$(get_next_version "$cur" "alpine")
 
     ui_panel_title "Alpine Linux 升级状态检查仪表盘"
-    ui_badge INFO "当前版本" "Alpine Linux v${cur} [${cur_stat}]"
+    local cur_label="v${cur}"
+    [[ "$cur" == "edge" ]] && cur_label="edge"
+    ui_badge INFO "当前版本" "Alpine Linux ${cur_label} [${cur_stat}]"
     if [[ -z "$nxt" ]]; then
         if [[ "$cur_stat" == "unsupported" || "$cur_stat" == "eol" ]]; then
-            ui_badge WARN "升级状态" "当前版本不在自动升级范围（支持 3.19 → 3.23 相邻升级）"
+            ui_badge WARN "升级状态" "当前版本不在自动升级范围（支持 3.19 → 3.25 及 edge）"
+        elif [[ "$cur" == "edge" ]]; then
+            ui_badge INFO "升级状态" "当前为滚动测试分支 Alpine edge，已是最高分支"
         else
-            ui_badge OK "升级状态" "已是最新支持的 Alpine 稳定分支"
+            ui_badge OK "升级状态" "已是最新支持的 Alpine 稳定分支（可用 --allow-beta 升至 edge 滚动版）"
         fi
     else
-        ui_badge OK "可升级到" "Alpine Linux v${nxt} [stable]"
+        if [[ "$nxt" == "edge" ]]; then
+            ui_badge WARN "可升级到" "Alpine Linux edge [beta / rolling]"
+        else
+            ui_badge OK "可升级到" "Alpine Linux v${nxt} [stable]"
+        fi
     fi
 
     ui_badge INFO "运行环境" "$(detect_virt_type) | 内核: $(uname -r 2>/dev/null || echo '未知')"
@@ -3066,22 +3179,40 @@ alpine_upgrade() {
     cur_stat=$(echo "$cur_info" | cut -d'|' -f2)
     nxt=$(get_next_version "$cur" "alpine")
 
-    log_info "${PROJECT_NAME} v${SCRIPT_VERSION} | 当前: Alpine Linux v${cur} [${cur_stat}]"
+    local cur_label="v${cur}"
+    [[ "$cur" == "edge" ]] && cur_label="edge"
+    log_info "${PROJECT_NAME} v${SCRIPT_VERSION} | 当前: Alpine Linux ${cur_label} [${cur_stat}]"
     if [[ -z "$nxt" ]]; then
         if [[ "$cur_stat" == "unsupported" || "$cur_stat" == "eol" ]]; then
-            log_error "Alpine v${cur} 不在当前支持的相邻升级路径中（3.19 → 3.23）"
+            log_error "Alpine ${cur_label} 不在当前支持的相邻升级路径中（3.19 → 3.25 / edge）"
             exit 1
+        elif [[ "$cur" == "edge" ]]; then
+            log_success "当前已在滚动测试分支 Alpine edge，可直接执行 apk upgrade --available 保持更新"
+            exit 0
         fi
-        log_success "已是最新支持的 Alpine Linux 版本 v${cur}"
+        log_success "已是最新支持的 Alpine Linux 稳定版本 ${cur_label}"
+        log_info "提示: 如需升至 edge 滚动测试版，可使用 --allow-beta / --allow-testing"
         exit 0
     fi
 
+    local nxt_label="v${nxt}"
+    [[ "$nxt" == "edge" ]] && nxt_label="edge"
+
     check_pending_reboot_state || exit 1
-    show_startup_risk_banner "Alpine Linux" "$cur" "$nxt" "v${nxt}"
-    confirm_stable_upgrade "Alpine Linux" "$cur" "$nxt" "v${nxt}"
+    show_startup_risk_banner "Alpine Linux" "$cur" "$nxt" "$nxt_label"
+
+    if [[ "$nxt" == "edge" ]]; then
+        log_warning "目标为滚动测试分支 Alpine edge (beta)，不建议生产环境使用"
+        if [[ "${FORCE:-0}" != "1" ]]; then
+            get_user_confirmation "输入 'YES' 确认升级到 Alpine edge，或回车取消: " \
+                || { log_info "已取消"; exit 0; }
+        fi
+    else
+        confirm_stable_upgrade "Alpine Linux" "$cur" "$nxt" "$nxt_label"
+    fi
 
     if [[ "${DRY_RUN:-0}" == "1" ]]; then
-        ui_section "模拟模式 (--dry-run): Alpine v${cur} → v${nxt}"
+        ui_section "模拟模式 (--dry-run): Alpine ${cur_label} → ${nxt_label}"
         preflight_alpine || return 1
         log_info "目标软件源预览:"
         render_alpine_repositories "$nxt" >&2
@@ -3105,7 +3236,7 @@ alpine_upgrade() {
     write_restore_guide "$backup_dir" "Alpine Linux" "$cur" "$nxt" "$repo_bak"
     ui_stage_done "阶段 1 完成"
 
-    ui_stage_start 2 3 "切换软件源至 v${nxt} 并执行 apk upgrade --available"
+    ui_stage_start 2 3 "切换软件源至 ${nxt_label} 并执行 apk upgrade --available"
     render_alpine_repositories "$nxt" | $USE_SUDO tee /etc/apk/repositories >/dev/null
     if ! $USE_SUDO apk update 2>&1 | tee "$apk_log"; then
         KEEP_RUN_DIR=1
@@ -3127,14 +3258,14 @@ alpine_upgrade() {
 
     if [[ "$new_ver" == "$nxt" ]]; then
         record_upgrade_state "alpine" "$cur" "$nxt"
-        show_upgrade_summary_card "Alpine Linux" "$cur" "$nxt" "v${nxt}" "$backup_dir"
+        show_upgrade_summary_card "Alpine Linux" "$cur" "$nxt" "$nxt_label" "$backup_dir"
         if [[ "${AUTO_REBOOT:-0}" == "1" ]]; then
             safe_reboot
         else
             log_info "未启用 --auto-reboot，请在维护窗口内手动重启: reboot"
         fi
     else
-        log_error "Alpine 升级验证失败！期望: v${nxt}，检测到: v${new_ver:-空}"
+        log_error "Alpine 升级验证失败！期望: ${nxt_label}，检测到: ${new_ver:-空}"
         exit 1
     fi
 }
@@ -3581,7 +3712,7 @@ main() {
             --require-confirm) export REQUIRE_CONFIRM=1; shift ;;
             --auto-reboot)     export AUTO_REBOOT=1; shift ;;
             --stable-only)     export STABLE_ONLY=1; shift ;;
-            --allow-testing)   export STABLE_ONLY=0; shift ;;
+            --allow-testing|--allow-beta) export STABLE_ONLY=0; shift ;;
             --ipv4)            export IP_VERSION="4"; shift ;;
             --ipv6)            export IP_VERSION="6"; shift ;;
             --no-color)        export NO_COLOR_FLAG=1; shift ;;
@@ -3624,6 +3755,10 @@ main() {
     if [[ "$mode" == "menu" ]]; then
         mode=$(show_interactive_menu)
         [[ "$mode" == "exit" ]] && return 0
+        if [[ "$mode" == "upgrade-beta" ]]; then
+            export STABLE_ONLY=0
+            mode="upgrade"
+        fi
     fi
 
     if [[ "$mode" == "dry-run" ]]; then

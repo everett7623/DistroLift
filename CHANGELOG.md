@@ -4,6 +4,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，当前版本与 README 的版本进度保持一致。
 
+## v4.1.0 - 2026-12-19
+
+### 新增
+
+- 新增 `--allow-beta` 选项（`--allow-testing` 的一等别名），并在第一屏横幅与交互式 `--menu` 中显式提供测试 / Beta 通道入口与说明。
+- **Debian Beta/滚动通道**：在既有 `13 (trixie) → 14 (forky)` 基础上新增 `14 (forky) → sid (unstable)` 通道；`sid` 自动省略不存在的 `-security` / `-updates` 套组并支持 `/etc/os-release` `VERSION_CODENAME` 识别。
+- **Ubuntu 过渡与 Beta 通道**：默认仍锁定 LTS（`20.04 → 22.04 → 24.04 → 26.04`）；启用 `--allow-beta` / `--allow-testing` 后新增过渡版与开发版升级路径：`24.10 (oracular) → 25.04 (plucky) → 25.10 (questing) → 26.04 (resolute) → 26.10 (stonking, interim) → 27.04 (tenacious, beta)`，全部支持原生 Deb822 `.sources` 与二次 `YES` 高风险确认。
+- **Alpine 最新稳定版与 `edge` 通道**：稳定路径补齐至 2026-12 最新版本 `3.24` / `3.25`（`3.19 → 3.25`）；启用 `--allow-beta` 后支持 `3.25 → edge` 滚动通道（自动生成 `/alpine/edge/main` 与 `community` 源并强制二次 `YES` 确认）。
+
+### 测试
+
+- `tests/unit.sh` 与 `tests/smoke.sh` 补齐 Debian `14 → sid`、Ubuntu `25.04/26.10/27.04`、Alpine `3.24/3.25/edge` 及 `--allow-beta` 参数回归用例。
+
 ## v4.0.0 - 2026-12-18
 
 ### 架构重构
@@ -392,7 +405,7 @@
 
 | 工具版本 | 主脚本支持范围 | 状态 |
 |---|---|---|
-| 4.0.x | Debian 11-13；Ubuntu LTS 20.04-26.04；Alpine 3.19-3.23；Rocky/Alma 8-10 | 当前维护（模块化构建单文件）；Debian 14 仅实验性支持 |
+| 4.x | 稳定：Debian 11-13、Ubuntu LTS 20.04-26.04、Alpine 3.19-3.25、Rocky/Alma 8-10；Beta：Debian 14/sid、Ubuntu 26.10/27.04、Alpine edge | 当前维护（模块化构建单文件） |
 | 3.8.x | Debian 11-13；Ubuntu LTS 20.04-26.04 | 历史稳定系列 |
 | 3.7.x | Debian 11-13；Ubuntu LTS 20.04-26.04 | 历史版本 |
 | 3.3.x-3.6.x | Debian 11-13 | 历史版本，不再维护 |

@@ -118,8 +118,10 @@ check_usrmerge_ready() {
     local os_id="$1"
     local target_ver="$2"
     [[ "$os_id" == "debian" ]] || return 0
-    [[ "$target_ver" =~ ^[0-9]+$ ]] || return 0
-    (( target_ver >= 13 )) || return 0
+    if [[ "$target_ver" != "sid" ]]; then
+        [[ "$target_ver" =~ ^[0-9]+$ ]] || return 0
+        (( target_ver >= 13 )) || return 0
+    fi
 
     if [[ ! -L /bin || ! -L /lib ]]; then
         log_error "目标为 Debian ${target_ver}，但当前系统尚未完成 /usr-merge（/bin 或 /lib 不是符号链接）"
@@ -297,9 +299,9 @@ resolve_sources_format() {
             return
             ;;
         auto|*)
-            if [[ "$os_id" == "debian" && "$target_ver" =~ ^[0-9]+$ ]] && (( target_ver >= 13 )) && [[ -r "$keyring_path" ]]; then
+            if [[ "$os_id" == "debian" && ( "$target_ver" == "sid" || ( "$target_ver" =~ ^[0-9]+$ && "$target_ver" -ge 13 ) ) && -r "$keyring_path" ]]; then
                 echo "deb822"
-            elif [[ "$os_id" == "ubuntu" && ( "$target_ver" == "24.04" || "$target_ver" == "26.04" ) && -r "$keyring_path" ]]; then
+            elif [[ "$os_id" == "ubuntu" && "$target_ver" =~ ^(24\.04|24\.10|25\.04|25\.10|26\.04|26\.10|27\.04)$ && -r "$keyring_path" ]]; then
                 echo "deb822"
             else
                 echo "list"
@@ -514,10 +516,10 @@ run_apt_upgrade_pipeline() {
     check_pending_reboot_state || exit 1
     show_startup_risk_banner "$distro" "$cur" "$nxt" "$nxt_name"
 
-    if [[ "$nxt_stat" =~ testing|unstable ]]; then
-        log_warning "目标为非稳定版本 ($nxt_stat)，不建议生产环境使用"
+    if [[ "$nxt_stat" =~ testing|unstable|beta|interim ]]; then
+        log_warning "目标为非稳定/测试/Beta 版本 ($nxt_stat)，不建议生产环境使用"
         if [[ "${FORCE:-0}" != "1" ]]; then
-            get_user_confirmation "输入 'YES' 确认升级到测试版，或回车取消: " \
+            get_user_confirmation "输入 'YES' 确认升级到 ${distro} ${nxt} (${nxt_name}) [$nxt_stat]，或回车取消: " \
                 || { log_info "已取消"; exit 0; }
         fi
     else

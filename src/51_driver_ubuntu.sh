@@ -128,20 +128,28 @@ check_upgrade_ubuntu() {
     cur_stat=$(echo "$cur_info" | cut -d'|' -f2)
     nxt=$(get_next_version "$cur" "ubuntu")
 
-    ui_panel_title "Ubuntu LTS 升级状态检查仪表盘"
+    ui_panel_title "Ubuntu 升级状态检查仪表盘"
     ui_badge INFO "当前版本" "Ubuntu $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
         if [[ "$cur_stat" == "unsupported" ]]; then
-            ui_badge WARN "升级状态" "当前版本不在支持列表（仅支持 LTS: 20.04, 22.04, 24.04, 26.04）"
+            ui_badge WARN "升级状态" "当前版本不在支持列表（LTS: 20.04~26.04；Beta/过渡: 24.10~27.04）"
+        elif [[ "$cur_stat" == "beta" ]]; then
+            ui_badge INFO "升级状态" "当前已是最新开发/Beta 版本 (Ubuntu $cur $cur_name)"
+        elif [[ "$cur_stat" == "interim" ]]; then
+            ui_badge WARN "升级状态" "当前为非 LTS 过渡版，默认跳过；请使用 --allow-beta 升级到后续版本"
         else
-            ui_badge OK "升级状态" "已是最新支持的 LTS 版本"
+            ui_badge OK "升级状态" "已是最新支持的 LTS 版本（可用 --allow-beta 升至 26.10 stonking / 27.04 beta）"
         fi
     else
         nxt_info=$(get_version_info "$nxt" "ubuntu")
         nxt_name=$(echo "$nxt_info" | cut -d'|' -f1)
         nxt_stat=$(echo "$nxt_info" | cut -d'|' -f2)
-        ui_badge OK "可升级到" "Ubuntu $nxt ($nxt_name) [$nxt_stat]"
+        if [[ "$nxt_stat" =~ interim|beta ]]; then
+            ui_badge WARN "可升级到" "Ubuntu $nxt ($nxt_name) [$nxt_stat]（非 LTS / Beta 通道）"
+        else
+            ui_badge OK "可升级到" "Ubuntu $nxt ($nxt_name) [$nxt_stat]"
+        fi
     fi
 
     ui_badge INFO "运行环境" "$(detect_virt_type) | 启动: $(detect_boot_mode) | 引导盘: $(detect_boot_disk || echo '未检测到')"
@@ -199,18 +207,27 @@ ubuntu_upgrade() {
     fi
 
     if [[ -z "${UBUNTU_CODENAME[$version_id]:-}" ]]; then
-        log_error "不支持的 Ubuntu 版本: $version_id（仅支持 LTS: 20.04, 22.04, 24.04, 26.04）"
+        log_error "不支持的 Ubuntu 版本: $version_id（LTS: 20.04~26.04；过渡/Beta: 24.10~27.04）"
         exit 1
     fi
 
     local cur_codename="${UBUNTU_CODENAME[$version_id]}"
     local cur_stat="${UBUNTU_STATUS[$version_id]}"
-    local nxt_version="${UBUNTU_NEXT[$version_id]:-}"
+    local nxt_version
+    nxt_version=$(get_next_version "$version_id" "ubuntu")
 
     log_info "${PROJECT_NAME} v${SCRIPT_VERSION} | 当前: Ubuntu $version_id ($cur_codename) [$cur_stat]"
 
     if [[ -z "$nxt_version" ]]; then
-        log_success "已是最新支持的 LTS 版本 Ubuntu $version_id ($cur_codename)"
+        if [[ "$cur_stat" == "beta" ]]; then
+            log_success "当前已是最新开发/Beta 版本 Ubuntu $version_id ($cur_codename)"
+        elif [[ "$cur_stat" == "interim" ]]; then
+            log_warning "当前为非 LTS 过渡版本 Ubuntu $version_id ($cur_codename)"
+            log_info "提示: 默认稳定模式仅支持 LTS；如需继续升级请加 --allow-beta / --allow-testing"
+        else
+            log_success "已是最新支持的 LTS 版本 Ubuntu $version_id ($cur_codename)"
+            log_info "提示: 如需升至 Ubuntu 26.10 (stonking) / 27.04 (tenacious beta)，可使用 --allow-beta"
+        fi
         exit 0
     fi
 
