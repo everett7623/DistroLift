@@ -4,6 +4,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，当前版本与 README 的版本进度保持一致。
 
+## v3.8.5 - 2026-12-18
+
+### 修复
+
+- 修复 `get_old_kernels()` 仅排除 `linux-image-amd64` / `linux-image-arm64` 导致 `--cleanup` 在 Ubuntu 与 Debian 云镜像上误删内核元包（如 `linux-image-generic`、`linux-image-virtual`、`linux-image-cloud-amd64`、`linux-image-generic-hwe-*`）的问题；现仅匹配带版本号的具体内核包（`^linux-image-(unsigned-)?[0-9]`）。
+- 修复 `--fix-grub` 在 UEFI 模式下硬编码 `--bootloader-id=debian` 的问题，现按系统发行版自动选择 `ubuntu` 或 `debian`。
+- 修复 `safe_read()`（`--allow-testing` 二次确认调用）在 `/dev/tty` 节点存在但无法打开（cron / systemd / 无控制终端容器）时因 `exec 0</dev/tty` 异常退出的问题；新增 `has_controlling_tty()` 真实可打开性探测，并将全部交互输入收口至 `safe_read()`。
+- 修复 `check_system()`、`check_upgrade()`、`check_upgrade_ubuntu()` 与 `cleanup_mode()` 中 `df` 缺少 `-P`（POSIX 单行输出）在长 LVM 设备名下折行导致空间解析异常的问题，并移除 `check_system()` 内重复的 `local os_id` 声明。
+- 修复 `ubuntu_upgrade()` 绕过 `get_current_version()` 直接 `grep /etc/os-release` 缺少容错和 `lsb_release` 回退的问题，同时为 `main_upgrade()` 的升级后版本校验补充容错。
+- 修复 `--check` 在非 LTS Ubuntu（如 `25.04`）上误报"已是最新支持的 LTS 版本"以及在 Debian 14 (`forky`) 上误报"已是最新稳定版本"的问题，并为 Ubuntu 检查补齐系统负载、问题包计数和升级建议。
+
+### 优化与清理
+
+- 删除不再调用的遗留函数 `clean_old_kernels()`，并同步启动风险页、`--help` 与 `CONTRIBUTING.md` 中关于 GRUB 受控写入和 `/boot` 检查的表述。
+- README 补充 `--self-update` 双源哈希校验对网络可达性的说明。
+
+### 测试
+
+- 冒烟测试新增行为级 mock 用例：无控制终端下 `safe_read()` / `get_user_confirmation()` 安全降级、`get_old_kernels()` 保留 Ubuntu/Debian 云内核元包、非 LTS Ubuntu 与 Debian 14 testing 的 `--check` 状态输出，以及 UEFI 动态 `bootloader-id` 和 POSIX `df -P` 静态守卫。
+
 ## v3.8.4 - 2026-10-13
 
 ### 修复

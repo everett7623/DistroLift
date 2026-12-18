@@ -117,6 +117,16 @@
 #                       交互确认降级为取消/默认值，不再异常退出
 #                     - --check / --version 检测不到系统版本时给出明确错误并正常退出
 #                     - --fix-grub 手动选择磁盘改用 raw lsblk 输出并只接受 /dev/ 路径
+#   v3.8.5 2026-12-18  全项目审计修复与跨发行版加固
+#                     - get_old_kernels 仅匹配带版本号的具体内核包，避免 --cleanup 误删
+#                       Ubuntu / Debian 云镜像内核元包（如 linux-image-generic、linux-image-cloud-*）
+#                     - --fix-grub UEFI 模式按发行版动态设置 --bootloader-id（debian/ubuntu）
+#                     - 统一收口 /dev/tty 可打开性探测与 safe_read，消除 --allow-testing 路径
+#                       在无控制终端环境触发 exec 0</dev/tty 异常退出的隐患
+#                     - check_system / check_upgrade / cleanup_mode 统一使用 POSIX df (-P)，
+#                       避免 LVM 长设备名折行导致容量解析异常
+#                     - 收敛 ubuntu_upgrade 版本检测并修复 --check 对非 LTS Ubuntu 与
+#                       Debian 14 testing 的状态提示，清理未调用的死函数 clean_old_kernels
 # =============================================================================
 # 使用方法:
 #   sudo bash distro_upgrade.sh              # 正常升级（稳定版，默认）
@@ -141,9 +151,9 @@ set -Ee -o pipefail
 # ── 脚本元信息 ────────────────────────────────────────────────────────────────
 PROJECT_NAME="DistroLift"
 PROJECT_SUBTITLE="Debian / Ubuntu LTS 自动逐级升级工具"
-SCRIPT_VERSION="3.8.4"
+SCRIPT_VERSION="3.8.5"
 SCRIPT_NAME="distro_upgrade.sh"
-SCRIPT_DATE="2026-10-13"
+SCRIPT_DATE="2026-12-18"
 SCRIPT_REPO="https://raw.githubusercontent.com/everett7623/DistroLift/main/distro_upgrade.sh"
 # GitHub 在国内可能被阻断，提供 CDN 回退地址
 SCRIPT_REPO_CDN="https://cdn.jsdelivr.net/gh/everett7623/DistroLift@main/distro_upgrade.sh"
@@ -252,21 +262,35 @@ get_ubuntu_mirror_info() {
     fi
 }
 
-# ── 安全交互输入（缺失 /dev/tty 时优雅降级，如 cron / systemd 自动化环境）──
-# 用法: safe_read "提示文本" [默认值]
+# ── 安全交互输入（无可用 /dev/tty 时优雅降级，如 cron / systemd 自动化环境）──
+has_controlling_tty() {
+    # /dev/tty 节点通常存在，但在 cron / systemd / 无控制终端容器中打开会返回 ENXIO
+    [[ -e /dev/tty ]] && ( : </dev/tty >/dev/tty ) 2>/dev/null
+}
+
+# 用法: safe_read "提示文本" [默认值] [line|char]
 safe_read() {
     local prompt="$1"
     local default="${2:-}"
-    # 优先使用 /dev/tty（SSH 会话），不存在则回退到 stdin/stdout
-    if [[ -e /dev/tty ]]; then
-        [[ ! -t 0 ]] && exec 0</dev/tty
-        echo -n "$prompt" >/dev/tty
-        read -r REPLY </dev/tty
+    local mode="${3:-line}"
+    REPLY="$default"
+
+    if has_controlling_tty; then
+        if [[ "$mode" == "char" ]]; then
+            read -r -n 1 -p "$prompt" REPLY </dev/tty 2>/dev/null || REPLY="$default"
+            echo >/dev/tty 2>/dev/null || echo
+        else
+            read -r -p "$prompt" REPLY </dev/tty 2>/dev/null || REPLY="$default"
+        fi
     elif [[ -t 0 ]]; then
-        echo -n "$prompt"
-        read -r REPLY
+        if [[ "$mode" == "char" ]]; then
+            read -r -n 1 -p "$prompt" REPLY || REPLY="$default"
+            echo
+        else
+            read -r -p "$prompt" REPLY || REPLY="$default"
+        fi
     else
-        # 完全无交互终端（cron / systemd），返回默认值
+        # 完全无交互终端（cron / systemd / 无控制终端容器），返回默认值
         log_warning "无交互终端，使用默认值: ${default:-无}"
         REPLY="$default"
     fi
@@ -562,56 +586,29 @@ fix_network_config() {
     done < "$backup_dir/network/interface_names.txt"
 }
 
-# ── 获取旧内核列表（共享函数，保留当前运行和最新安装的内核）──────────────────
+# ── 获取旧内核列表（保留当前运行、最新安装内核及所有内核元包）────────────────
 # 输出空格分隔的旧内核包名，无旧内核时输出空字符串
 get_old_kernels() {
-    local cur_k latest_k
+    local cur_k latest_k pkg ver
     cur_k=$(uname -r)
     latest_k=$(find /boot -maxdepth 1 -type f -name 'vmlinuz-*' -printf '%T@ %f\n' 2>/dev/null \
         | sort -nr | awk 'NR==1{sub(/^vmlinuz-/,"",$2); print $2}')
 
     local result=""
     while read -r pkg; do
-        local ver="${pkg#linux-image-}"
-        # 兼容 linux-image-linux-image-* 双重前缀的包名
+        # 仅匹配带版本号的具体内核镜像包，避免误删 Debian/Ubuntu 内核元包
+        # （如 linux-image-amd64、linux-image-cloud-amd64、linux-image-generic 等）
+        [[ "$pkg" =~ ^linux-image-(unsigned-)?[0-9] ]] || continue
+        ver="${pkg#linux-image-unsigned-}"
         ver="${ver#linux-image-}"
-        if [[ "$ver" != "$cur_k" && "$ver" != "$latest_k" \
-              && "$pkg" != "linux-image-amd64" \
-              && "$pkg" != "linux-image-arm64" ]]; then
+        ver="${ver%%:*}"
+        if [[ "$ver" != "$cur_k" && "$ver" != "$latest_k" ]]; then
             result="$result $pkg"
         fi
     done < <(dpkg -l 'linux-image-*' 2>/dev/null | awk '/^ii/{print $2}')
 
     # 去除前导空格
     echo "${result# }"
-}
-
-# ── 清理旧内核（升级前 /boot 空间不足时调用）────────────────────────────────
-clean_old_kernels() {
-    log_info "清理旧内核以释放 /boot 空间..."
-    local cur_k latest_k
-    cur_k=$(uname -r)
-    latest_k=$(find /boot -maxdepth 1 -type f -name 'vmlinuz-*' -printf '%T@ %f\n' 2>/dev/null \
-        | sort -nr | awk 'NR==1{sub(/^vmlinuz-/,"",$2); print $2}')
-    log_info "当前内核: $cur_k | 最新内核: ${latest_k:-未知}"
-
-    local to_remove
-    to_remove=$(get_old_kernels)
-
-    if [[ -n "$to_remove" ]]; then
-        log_info "移除旧内核: $to_remove"
-        # shellcheck disable=SC2086
-        $USE_SUDO apt-get remove --purge -y $to_remove 2>/dev/null || true
-        $USE_SUDO apt-get autoremove -y --purge 2>/dev/null || true
-    else
-        log_info "无需清理旧内核"
-    fi
-
-    $USE_SUDO find /boot \( -name "*.old" -o -name "*.bak" \) -delete 2>/dev/null || true
-
-    if has_separate_boot_mount; then
-        log_info "/boot 使用: $(df -h /boot | awk 'NR==2{print $5}') | 可用: $(df -h /boot | awk 'NR==2{print $4}')"
-    fi
 }
 
 # ── VPS 资源门槛与低内存辅助 ─────────────────────────────────────────────────
@@ -801,35 +798,34 @@ check_system() {
         exit 1
     fi
 
-    # 磁盘空间 (根分区 >= 2GB)
-    local avail_kb
-    avail_kb=$(df / | awk 'NR==2{print $4}')
-    if (( avail_kb < 2097152 )); then
-        log_warning "根分区可用空间不足 2GB，升级可能失败"
+    # 磁盘空间 (根分区 >= 2GB，使用 POSIX df 避免长 LVM 设备名折行)
+    local avail_mb
+    avail_mb=$(get_available_mb /)
+    if (( avail_mb > 0 && avail_mb < MIN_ROOT_FREE_MB )); then
+        log_warning "根分区可用空间不足 ${MIN_ROOT_FREE_MB}MB（当前 ${avail_mb}MB），升级可能失败"
     fi
 
     # /boot 分区空间
     if has_separate_boot_mount; then
-        local boot_kb
-        boot_kb=$(df /boot | awk 'NR==2{print $4}')
-        if (( boot_kb < 204800 )); then
-            log_warning "/boot 可用空间不足 200MB，请在升级前人工核对并清理旧内核"
+        local boot_mb
+        boot_mb=$(get_available_mb /boot)
+        if (( boot_mb > 0 && boot_mb < RECOMMENDED_BOOT_FREE_MB )); then
+            log_warning "/boot 可用空间不足 ${RECOMMENDED_BOOT_FREE_MB}MB（当前 ${boot_mb}MB），请在升级前人工核对并清理旧内核"
         fi
     fi
 
     # 内存检查
     local avail_mem
-    avail_mem=$(free -m | awk 'NR==2{print $2}')
-    if (( avail_mem < MIN_PHYSICAL_MEM_MB )); then
+    avail_mem=$(get_mem_total_mb)
+    if (( avail_mem > 0 && avail_mem < MIN_PHYSICAL_MEM_MB )); then
         log_warning "物理内存低于 ${MIN_PHYSICAL_MEM_MB}MB，后续资源门槛检查可能停止升级"
-    elif (( avail_mem < LOW_MEM_MB )); then
+    elif (( avail_mem > 0 && avail_mem < LOW_MEM_MB )); then
         log_warning "检测到低内存 VPS，升级前会评估并按需创建临时 Swap"
     fi
 
     # 网络连通性（仅警告，不阻断）
     # ICMP 在某些 VPS 环境被阻断（特别是国内），优先用 HTTP 检测
-    local os_id check_host check_url
-    os_id=$(get_os_id)
+    local check_host check_url
     check_host="deb.debian.org"
     check_url="${MIRROR_BASE}"
     if [[ "$os_id" == "ubuntu" ]]; then
@@ -1149,14 +1145,7 @@ pre_upgrade_preparation() {
         if [[ -z "$BOOT_DISK" ]]; then
             log_warning "未自动检测到唯一引导磁盘，升级后需显式运行 --fix-grub 修复引导"
             if [[ "${REQUIRE_CONFIRM:-0}" == "1" && "${FORCE:-0}" != "1" ]]; then
-                if [[ -e /dev/tty ]]; then
-                    # /dev/tty 可能存在但打不开（cron/systemd 无控制终端），失败按取消处理
-                    read -p "是否继续升级？[y/N]: " -n 1 -r </dev/tty || REPLY=""
-                    echo
-                else
-                    log_warning "无交互终端，默认取消升级（使用 --force 或取消 --require-confirm 跳过确认）"
-                    REPLY=""
-                fi
+                safe_read "是否继续升级？[y/N]: " "" char
                 [[ ! $REPLY =~ ^[Yy]$ ]] && { log_info "已取消"; exit 1; }
             else
                 log_warning "稳定版自动化模式将继续升级；请确保已准备控制台救援路径"
@@ -1304,13 +1293,7 @@ safe_reboot() {
     fi
 
     if [[ "${AUTO_REBOOT:-0}" != "1" ]]; then
-        if [[ -e /dev/tty ]]; then
-            read -p "最后确认：确定要重启吗？[y/N]: " -n 1 -r </dev/tty || REPLY=""
-            echo
-        else
-            log_warning "无交互终端，默认取消重启"
-            REPLY=""
-        fi
+        safe_read "最后确认：确定要重启吗？[y/N]: " "" char
         [[ ! $REPLY =~ ^[Yy]$ ]] && { log_info "已取消重启，请稍后手动执行: sudo reboot"; return; }
     else
         log_warning "--auto-reboot 已启用，升级完成后自动重启"
@@ -1364,7 +1347,7 @@ show_project_intro_banner() {
 ║   • 等待 APT 锁，预检 dpkg、initramfs、异常动态库注入
 ║   • 低内存 VPS 自动评估资源，合理时创建临时 Swap
 ║   • 升级失败保留日志，不反复重试同一故障
-║   • 常规路径只刷新 GRUB 配置，不写入 MBR
+║   • 升级事务内不写 MBR；完成后仅对唯一 BIOS 盘做受控 GRUB 写入
 ║
 ║ 项目推广:
 ║   • 如果脚本帮你省时间，欢迎在 GitHub 点 Star
@@ -1410,14 +1393,13 @@ confirm_startup_risk() {
         return 0
     fi
 
-    if [[ ! -e /dev/tty ]]; then
+    if ! has_controlling_tty && [[ ! -t 0 ]]; then
         log_error "无交互终端，无法完成启动风险确认"
         log_error "如已确认快照、业务备份和控制台可用，可在自动化任务中显式使用 --force"
         exit 1
     fi
 
-    # /dev/tty 可能存在但打不开（cron/systemd 无控制终端），读取失败按取消处理
-    read -r -p "输入 YES 表示已理解风险并继续升级，直接回车取消: " REPLY </dev/tty || REPLY=""
+    safe_read "输入 YES 表示已理解风险并继续升级，直接回车取消: " ""
     if [[ "$REPLY" != "YES" ]]; then
         log_info "已取消升级；请完成快照、备份和控制台准备后再运行"
         exit 0
@@ -1470,8 +1452,8 @@ show_help() {
   ✅ 升级前备份并禁用 backports / 第三方源
   ✅ 兼容 UEFI / BIOS，支持 NVMe、virtio、xen 磁盘
   ✅ 备份并核对网络接口，不自动改名或重启网络
-  ✅ /boot 空间不足时自动清理旧内核
-  ✅ 默认只刷新 GRUB 配置，不写入 MBR
+  ✅ 升级前检查 /boot 与根分区空间，升级后支持 --cleanup 清理旧内核
+  ✅ 升级事务内不写引导扇区，完成后对唯一 BIOS 盘受控写入 GRUB
   ✅ 国内镜像源一键切换
 
 🔄 升级路径:
@@ -1534,6 +1516,8 @@ check_upgrade() {
         if (( cur < 11 )); then
             echo "  状    态: 已归档，不属于统一主脚本的自动升级范围"
             echo "  提    示: 请阅读 scripts/README.md 和 Debian 官方 Release Notes"
+        elif [[ "$cur_stat" == "testing" ]]; then
+            echo "  状    态: 🧪 当前为测试版本，暂无后续可升级版本"
         else
             echo "  状    态: ✅ 已是最新稳定版本"
             echo "  提    示: 可用 --allow-testing 升级到 Debian 14 (forky) [testing]"
@@ -1552,10 +1536,10 @@ check_upgrade() {
     local _boot_disk
     _boot_disk=$(detect_boot_disk)
     echo "  引导磁盘: ${_boot_disk:-未检测到}"
-    echo "  根分区:   $(df -h / | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
+    echo "  根分区:   $(df -Ph / | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
 
     if has_separate_boot_mount; then
-        echo "  /boot:    $(df -h /boot | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
+        echo "  /boot:    $(df -Ph /boot | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
     fi
 
     echo "  内存:     $(free -h | awk 'NR==2{printf "已用 %s / 总计 %s", $3, $2}')"
@@ -1591,19 +1575,23 @@ check_upgrade() {
         adv_stat=$(echo "$adv_info" | cut -d'|' -f2)
         if [[ "$adv_stat" == "stable" ]]; then
             echo "  ✅ 推荐升级到 Debian $nxt ($adv_name) - 当前稳定版"
-            echo "  🔧 升级前建议先修复引导: $0 --fix-grub"
+            echo "  🔍 升级前建议先深度预检: $0 --preflight"
             echo "  🚀 执行升级:             $0"
         elif [[ "$adv_stat" == "oldstable" || "$adv_stat" == "oldoldstable" ]]; then
             echo "  ✅ 可升级到 Debian $nxt ($adv_name) - 旧稳定版（$adv_stat）"
             echo "  💡 建议升级完成后继续运行脚本再升一级到当前稳定版"
             echo "  🚀 执行升级: $0"
         elif [[ "$adv_stat" =~ testing ]]; then
-            echo "  ⚠️  可升级到 Debian $nxt ($adv_name) - 测试版 (freeze 阶段)"
+            echo "  ⚠️  可升级到 Debian $nxt ($adv_name) - 测试版 (testing)"
             echo "  🧪 测试环境升级: $0 --allow-testing"
             echo "  🛡️  保持稳定版本: $0 --stable-only  (推荐)"
         else
             echo "  ❌ 不建议升级到 Debian $nxt ($adv_name) - 当前状态为 $adv_stat"
         fi
+    elif (( cur < 11 )); then
+        echo "  📚 Debian $cur 已归档，请参考 scripts/README.md 规划分阶段迁移"
+    elif [[ "$cur_stat" == "testing" ]]; then
+        echo "  🧪 当前已在测试版 Debian $cur ($cur_name)，暂无后续大版本目标"
     else
         echo "  ✅ 当前为最新稳定版 (Debian $cur)"
         echo "  🧪 如需升级到 Forky: $0 --allow-testing"
@@ -1631,7 +1619,11 @@ check_upgrade_ubuntu() {
     echo "  当前版本: Ubuntu $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
-        echo "  状    态: ✅ 已是最新支持的 LTS 版本"
+        if [[ "$cur_stat" == "unsupported" ]]; then
+            echo "  状    态: ⚠️  当前版本不在支持列表（仅支持 LTS: 20.04, 22.04, 24.04, 26.04）"
+        else
+            echo "  状    态: ✅ 已是最新支持的 LTS 版本"
+        fi
     else
         nxt_info=$(get_version_info "$nxt" "ubuntu")
         nxt_name=$(echo "$nxt_info" | cut -d'|' -f1)
@@ -1644,10 +1636,10 @@ check_upgrade_ubuntu() {
     local _boot_disk
     _boot_disk=$(detect_boot_disk)
     echo "  引导磁盘: ${_boot_disk:-未检测到}"
-    echo "  根分区:   $(df -h / | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
+    echo "  根分区:   $(df -Ph / | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
 
     if has_separate_boot_mount; then
-        echo "  /boot:    $(df -h /boot | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
+        echo "  /boot:    $(df -Ph /boot | awk 'NR==2{printf "已用 %s，可用 %s", $3, $4}')"
     fi
 
     echo "  内存:     $(free -h | awk 'NR==2{printf "已用 %s / 总计 %s", $3, $2}')"
@@ -1667,6 +1659,28 @@ check_upgrade_ubuntu() {
         echo "  网络:     ⚠️  无法连接 ${ubuntu_ping_host}（ICMP + HTTP 均失败）"
     fi
 
+    local load_avg
+    load_avg=$(uptime | awk -F'load average:' '{print $2}' | awk '{print $1}' | tr -d ',')
+    echo "  系统负载: $load_avg"
+
+    local broken
+    broken=$(dpkg --get-selections 2>/dev/null | grep -c "deinstall" || true)
+    [[ "$broken" =~ ^[0-9]+$ ]] || broken=0
+    (( broken > 0 )) \
+        && echo "  软件包:   ⚠️  发现 $broken 个问题包" \
+        || echo "  软件包:   ✅ 正常"
+
+    echo "═══════════════════════════════════════════"
+    echo "📝 升级建议:"
+    if [[ -n "$nxt" ]]; then
+        echo "  ✅ 可升级到 Ubuntu $nxt ($nxt_name) [LTS]"
+        echo "  🔍 升级前建议先深度预检: $0 --preflight"
+        echo "  🚀 执行升级:             $0"
+    elif [[ "$cur_stat" == "unsupported" ]]; then
+        echo "  ⚠️  仅支持 Ubuntu LTS 相邻升级（20.04 → 22.04 → 24.04 → 26.04）"
+    else
+        echo "  ✅ 当前已是最新支持的 Ubuntu LTS 版本 (Ubuntu $cur)"
+    fi
     echo "═══════════════════════════════════════════"
 }
 
@@ -1677,13 +1691,7 @@ confirm_stable_upgrade() {
     local target_name="$4"
 
     if [[ "${REQUIRE_CONFIRM:-0}" == "1" && "${FORCE:-0}" != "1" ]]; then
-        if [[ -e /dev/tty ]]; then
-            read -p "确认升级到 ${distro} ${target} (${target_name})？[y/N]: " -n 1 -r </dev/tty || REPLY=""
-            echo
-        else
-            log_warning "无交互终端，默认取消（取消 --require-confirm 或使用 --force 可跳过确认）"
-            REPLY=""
-        fi
+        safe_read "确认升级到 ${distro} ${target} (${target_name})？[y/N]: " "" char
         [[ ! $REPLY =~ ^[Yy]$ ]] && { log_info "已取消"; exit 0; }
         return
     fi
@@ -1716,8 +1724,12 @@ main_upgrade() {
     log_info "当前: Debian $cur ($cur_name) [$cur_stat]"
 
     if [[ -z "$nxt" ]]; then
-        log_success "🎉 已是最新稳定版本 Debian $cur"
-        log_info "提示: 可用 --allow-testing 升级到 Debian 14 (forky) [testing]"
+        if [[ "$cur_stat" == "testing" ]]; then
+            log_success "🎉 当前已在测试版本 Debian $cur ($cur_name)，暂无后续目标版本"
+        else
+            log_success "🎉 已是最新稳定版本 Debian $cur"
+            log_info "提示: 可用 --allow-testing 升级到 Debian 14 (forky) [testing]"
+        fi
         exit 0
     fi
 
@@ -1811,7 +1823,7 @@ EOF
     # ── 验证升级结果 ──────────────────────────────────────────────────────────
     sleep 2
     local new_ver
-    new_ver=$(get_current_version)
+    new_ver=$(get_current_version) || true
 
     if [[ "$new_ver" == "$nxt" ]]; then
         echo
@@ -1857,7 +1869,11 @@ EOF
 # ── Ubuntu LTS 升级流程 ────────────────────────────────────────────────────────
 ubuntu_upgrade() {
     local version_id
-    version_id=$(grep "^VERSION_ID=" /etc/os-release 2>/dev/null | cut -d'"' -f2 | tr -d '[:space:]')
+    version_id=$(get_current_version) || true
+    if [[ -z "$version_id" ]]; then
+        log_error "无法检测当前 Ubuntu 版本，退出"
+        exit 1
+    fi
 
     # 验证是否为已知的 LTS 版本
     if [[ -z "${UBUNTU_CODENAME[$version_id]:-}" ]]; then
@@ -1938,7 +1954,7 @@ EOF
     post_upgrade_fixes "$backup_dir"
     sleep 2
     local new_ver
-    new_ver=$(grep "^VERSION_ID=" /etc/os-release 2>/dev/null | cut -d'"' -f2 | tr -d '[:space:]')
+    new_ver=$(get_current_version) || true
 
     if [[ "$new_ver" == "$nxt_version" ]]; then
         echo
@@ -2087,12 +2103,7 @@ fix_grub_mode() {
             echo "  $((${#disks[@]})). $line"
         done < <(lsblk -d -n -p -r -o NAME,TYPE,SIZE | awk '$2=="disk" && $1 ~ /^\/dev\// {print $1" - "$3}')
 
-        if [[ -e /dev/tty ]]; then
-            read -p "输入编号或回车跳过: " -r </dev/tty || REPLY=""
-        else
-            log_warning "无交互终端，跳过磁盘选择"
-            REPLY=""
-        fi
+        safe_read "输入编号或回车跳过: " ""
         if [[ "$REPLY" =~ ^[0-9]+$ ]] && (( REPLY >= 1 && REPLY <= ${#disks[@]} )); then
             boot_disk="$(echo "${disks[$((REPLY-1))]}" | awk '{print $1}')"
             log_info "已选择: $boot_disk"
@@ -2119,14 +2130,15 @@ fix_grub_mode() {
     mkdir -p "$RUN_DIR"
     local grub_log="$RUN_DIR/grub-install-fix.log"
     if [[ "$boot_mode" == "uefi" ]]; then
-        local efi_dir
+        local efi_dir bootloader_id="debian"
+        [[ "$(get_os_id)" == "ubuntu" ]] && bootloader_id="ubuntu"
         efi_dir=$(get_efi_dir)
         [[ -z "$efi_dir" ]] && efi_dir="/boot/efi"
-        grub_target_desc="ESP $efi_dir"
-        log_info "步骤 3: 安装 GRUB（UEFI，EFI 目录: $efi_dir）"
+        grub_target_desc="ESP $efi_dir (bootloader-id: $bootloader_id)"
+        log_info "步骤 3: 安装 GRUB（UEFI，EFI 目录: $efi_dir，ID: $bootloader_id）"
         $USE_SUDO grub-install --target="$efi_target" \
             --efi-directory="$efi_dir" \
-            --bootloader-id=debian \
+            --bootloader-id="$bootloader_id" \
             --recheck --force >"$grub_log" 2>&1 || grub_install_ok=0
     elif [[ -n "$boot_disk" ]]; then
         grub_target_desc="$boot_disk"
@@ -2221,7 +2233,7 @@ cleanup_mode() {
 
     # 清理前磁盘用量
     local before
-    before=$(df -h / | awk 'NR==2{printf "已用 %s / 总计 %s (%s)", $3, $2, $5}' 2>/dev/null)
+    before=$(df -Ph / | awk 'NR==2{printf "已用 %s / 总计 %s (%s)", $3, $2, $5}' 2>/dev/null)
     log_info "清理前根分区: $before"
 
     # 步骤 1: 清理废弃包和孤立依赖
@@ -2281,7 +2293,7 @@ cleanup_mode() {
 
     # 清理后磁盘用量
     local after
-    after=$(df -h / | awk 'NR==2{printf "已用 %s / 总计 %s (%s)", $3, $2, $5}' 2>/dev/null)
+    after=$(df -Ph / | awk 'NR==2{printf "已用 %s / 总计 %s (%s)", $3, $2, $5}' 2>/dev/null)
     log_info "清理后根分区: $after"
 
     log_success "═══════════════════════════════════════════"

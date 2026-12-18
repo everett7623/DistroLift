@@ -5,7 +5,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 ## Current Project State
 
 - Project display name: DistroLift.
-- Current production script: `distro_upgrade.sh` v3.8.4 (`SCRIPT_DATE=2026-10-13`).
+- Current production script: `distro_upgrade.sh` v3.8.5 (`SCRIPT_DATE=2026-12-18`).
 - Production scope: Debian 11 -> 12 -> 13 and Ubuntu LTS 20.04 -> 22.04 -> 24.04 -> 26.04.
 - Ubuntu 26.04 codename is `resolute`.
 - Stable adjacent upgrades are automation-first and continue by default; use `--require-confirm` to restore manual confirmation.

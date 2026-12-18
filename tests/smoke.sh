@@ -204,6 +204,10 @@ grep -q 'lsblk -d -n -p -r' <<<"$fix_grub_block" \
     || fail "manual GRUB disk selection does not request raw lsblk output"
 grep -q 'boot_disk="/dev/\$(' <<<"$fix_grub_block" \
     && fail "manual GRUB disk selection still prepends /dev/ to unvalidated lsblk names"
+grep -q -- '--bootloader-id=debian' <<<"$fix_grub_block" \
+    && fail "UEFI GRUB fix still hardcodes --bootloader-id=debian for Ubuntu"
+grep -q -- '--bootloader-id="\$bootloader_id"' <<<"$fix_grub_block" \
+    || fail "UEFI GRUB fix does not use dynamic distro bootloader-id"
 
 # grub-install 失败归因与升级诊断覆盖 grub-pc
 grep -q '^diagnose_grub_install_failure()' "$SCRIPT" \
@@ -264,12 +268,111 @@ grep -q 'mkdir -p "\$RUN_DIR"' <<<"$prep_block" \
 fix_only_block="$(function_block fix_only_mode)"
 grep -q 'mkdir -p "\$RUN_DIR"' <<<"$fix_only_block" \
     || fail "fix-only does not create the log dir before the first tee"
-for version_probe in check_upgrade check_upgrade_ubuntu main_upgrade; do
+for version_probe in check_upgrade check_upgrade_ubuntu main_upgrade ubuntu_upgrade; do
     grep -q 'get_current_version) || true' <<<"$(function_block "$version_probe")" \
         || fail "$version_probe aborts instead of reporting version detection failure"
 done
-[[ "$(grep -c '</dev/tty || REPLY=""' "$SCRIPT" || true)" -eq 5 ]] \
-    || fail "interactive tty reads must degrade to a safe default on open failure"
+grep -Eq '^[[:space:]]*[^#].*exec 0</dev/tty' "$SCRIPT" \
+    && fail "safe_read still uses unguarded exec 0</dev/tty"
+grep -q '^has_controlling_tty()' "$SCRIPT" \
+    || fail "missing has_controlling_tty probe"
+grep -q '^clean_old_kernels()' "$SCRIPT" \
+    && fail "dead clean_old_kernels helper still exists"
+grep -Eq '\$\(df (-h|/|/boot)' "$SCRIPT" \
+    && fail "non-POSIX df invocation may wrap long LVM device names"
+
+# Behavioral test: safe_read and get_user_confirmation degrade cleanly without controlling tty.
+tty_probe="$(
+    SCRIPT_PATH="$SCRIPT" bash -c '
+        source "$SCRIPT_PATH"
+        trap - EXIT
+        log_warning() { :; }
+        has_controlling_tty() { return 1; }
+        safe_read "prompt: " "fallback" </dev/null
+        out="$REPLY"
+        if get_user_confirmation "confirm: " </dev/null; then
+            confirm="yes"
+        else
+            confirm="no"
+        fi
+        printf "%s|%s\n" "$out" "$confirm"
+    '
+)"
+[[ "$tty_probe" == "fallback|no" ]] \
+    || fail "safe_read / get_user_confirmation did not degrade cleanly without tty: $tty_probe"
+
+# Behavioral test: get_old_kernels removes only old versioned images and preserves metapackages.
+kernel_probe="$(
+    SCRIPT_PATH="$SCRIPT" bash -c '
+        source "$SCRIPT_PATH"
+        trap - EXIT
+        uname() { echo "6.8.0-45-generic"; }
+        find() {
+            printf "1700000002 vmlinuz-6.8.0-50-generic\n"
+            printf "1700000001 vmlinuz-6.8.0-45-generic\n"
+        }
+        dpkg() {
+            printf "ii  linux-image-amd64                     6.8+1      amd64\n"
+            printf "ii  linux-image-arm64                     6.8+1      arm64\n"
+            printf "ii  linux-image-cloud-amd64               6.8+1      amd64\n"
+            printf "ii  linux-image-generic                   6.8.0-50   amd64\n"
+            printf "ii  linux-image-generic-hwe-22.04         6.8.0-50   amd64\n"
+            printf "ii  linux-image-virtual                   6.8.0-50   amd64\n"
+            printf "ii  linux-image-6.8.0-40-generic          6.8.0-40   amd64\n"
+            printf "ii  linux-image-unsigned-6.8.0-39-generic 6.8.0-39   amd64\n"
+            printf "ii  linux-image-6.8.0-45-generic          6.8.0-45   amd64\n"
+            printf "ii  linux-image-6.8.0-50-generic          6.8.0-50   amd64\n"
+        }
+        get_old_kernels
+    '
+)"
+[[ "$kernel_probe" == "linux-image-6.8.0-40-generic linux-image-unsigned-6.8.0-39-generic" ]] \
+    || fail "get_old_kernels removed metapackages or kept wrong images: $kernel_probe"
+
+# Behavioral test: --check accurately reports non-LTS Ubuntu and Debian testing releases.
+ubuntu_non_lts_check="$(
+    SCRIPT_PATH="$SCRIPT" bash -c '
+        source "$SCRIPT_PATH"
+        trap - EXIT
+        get_os_id() { echo "ubuntu"; }
+        get_current_version() { echo "25.04"; }
+        detect_boot_mode() { echo "uefi"; }
+        detect_boot_disk() { echo "/dev/vda"; }
+        has_separate_boot_mount() { return 1; }
+        df() { printf "Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 20G 5G 15G 25%% /\n"; }
+        free() { printf "              total used free\nMem: 2.0Gi 500Mi 1.5Gi\n"; }
+        ping() { return 0; }
+        uptime() { echo " 12:00:00 up 1 day, load average: 0.10, 0.05, 0.01"; }
+        dpkg() { :; }
+        check_upgrade
+    '
+)"
+grep -q '不在支持列表' <<<"$ubuntu_non_lts_check" \
+    || fail "non-LTS Ubuntu check should report unsupported version"
+grep -q '已是最新支持的 LTS 版本' <<<"$ubuntu_non_lts_check" \
+    && fail "non-LTS Ubuntu check falsely claimed latest supported LTS"
+
+debian_testing_check="$(
+    SCRIPT_PATH="$SCRIPT" bash -c '
+        source "$SCRIPT_PATH"
+        trap - EXIT
+        get_os_id() { echo "debian"; }
+        get_current_version() { echo "14"; }
+        detect_boot_mode() { echo "bios"; }
+        detect_boot_disk() { echo "/dev/vda"; }
+        has_separate_boot_mount() { return 1; }
+        df() { printf "Filesystem Size Used Avail Use%% Mounted on\n/dev/vda1 20G 5G 15G 25%% /\n"; }
+        free() { printf "              total used free\nMem: 2.0Gi 500Mi 1.5Gi\n"; }
+        ping() { return 0; }
+        uptime() { echo " 12:00:00 up 1 day, load average: 0.10, 0.05, 0.01"; }
+        dpkg() { :; }
+        check_upgrade
+    '
+)"
+grep -q '当前为测试版本' <<<"$debian_testing_check" \
+    || fail "Debian 14 check should report testing status"
+grep -q '已是最新稳定版本' <<<"$debian_testing_check" \
+    && fail "Debian 14 check falsely claimed latest stable"
 [[ "$(grep -c 'backup_primary_sources_list.*sources.list.backup' "$SCRIPT")" -eq 2 ]] \
     || fail "both distro paths must guard the primary sources backup"
 grep -Fq 'sources.list.backup.${RUN_ID}' "$SCRIPT" \
